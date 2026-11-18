@@ -4,6 +4,7 @@ from .confirm import confirm_recompute
 from .header_bar import HeaderBar
 from .image_coords import pixel_to_data_pos, pixels_to_data_pos, scene_pos_to_pixel
 from .image_slideshow import ImageSlideshow
+from .method_comparison_dialog import MethodComparisonDialog
 from .movie_popout import show_movie_popout
 from .options_dialog import OptionsDialog
 from .parameters_dialog import ParametersDialog
@@ -25,6 +26,7 @@ __all__ = [
     "ParametersDialog",
     "make_spinbox",
     "ImageSlideshow",
+    "MethodComparisonDialog",
     "QCPlotGrid",
     "add_location_markers",
     "split_by_kind",
