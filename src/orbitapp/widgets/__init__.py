@@ -7,6 +7,7 @@ from .image_slideshow import ImageSlideshow
 from .method_comparison_dialog import MethodComparisonDialog
 from .movie_popout import show_movie_popout
 from .options_dialog import OptionsDialog
+from .parameter_sweep_dialog import ParameterSweepDialog
 from .parameters_dialog import ParametersDialog
 from .qc_panel import QCPlotGrid, add_location_markers, split_by_kind
 from .resource_monitor import add_resource_monitor
@@ -27,6 +28,7 @@ __all__ = [
     "make_spinbox",
     "ImageSlideshow",
     "MethodComparisonDialog",
+    "ParameterSweepDialog",
     "QCPlotGrid",
     "add_location_markers",
     "split_by_kind",

@@ -27,13 +27,14 @@ from orbit.motion_metrics import (
     spatiotemporal_svd,
 )
 from orbit.motion_selection import rank_candidates
+from orbit.motion_sweep import sweep_method
 
 from ..fits_io import create_fits_memmap
 from ..io import preview_slice
 from ..state import AppState
 from ..theme import add_legend
 from ..volumetric_io import preview_slice_volumetric
-from ..widgets import ImageSlideshow, MethodComparisonDialog, ParametersDialog, make_spinbox
+from ..widgets import ImageSlideshow, MethodComparisonDialog, ParameterSweepDialog, ParametersDialog, make_spinbox
 from ..workers import run_worker
 from .stage_tab import StageTab
 
@@ -79,6 +80,63 @@ _METHOD_DEFAULT_PARAMS = {
     },
 }
 
+# Parameter-sweep stage (see _run_parameter_sweep/orbit.motion_sweep) --
+# one spec per method, in orbit.motion_correction's own ALGORITHM-kwarg
+# names (unlike _METHOD_DEFAULT_PARAMS above, which is widget-facing),
+# since sweep_method's run_candidate calls motion_correct(movie,
+# method=method, **params) directly with no translation layer. "grid"
+# holds each method's 2 highest-impact parameters (the warm-start grid);
+# "coordinate" holds the rest, swept one at a time in the order given;
+# "fixed" holds everything else, held constant throughout. Candidate
+# values are the user's own confirmed sweep ranges, not derived from
+# anything -- keep them in sync by hand if those ranges change.
+_SWEEP_SPECS = {
+    "rigid": {
+        "grid": {"max_shift": [10.0, 15.0, 20.0], "n_iter": [1]},
+        "coordinate": {"upsample_factor": [30, 40, 50], "bin_width": [150, 200]},
+        "fixed": {"init_batch": 100, "phase_flag": False},
+    },
+    "patch": {
+        "grid": {"grid_size": [4, 8], "max_dev": [2.0, 3.0]},
+        "coordinate": {"max_shift": [10.0, 15.0, 20.0], "upsample_factor": [30, 40, 50], "bin_width": [150, 200]},
+        "fixed": {"n_iter": 1, "init_batch": 100, "phase_flag": False, "min_patch_contrast": 0.1},
+    },
+    "patchwarp": {
+        "grid": {"grid_size": [4, 8], "ecc_iterations": [40, 50]},
+        "coordinate": {"overlap_frac": [0.1, 0.2], "rigid_max_shift": [10.0, 14.0, 20.0]},
+        "fixed": {"rigid_n_iter": 1, "pyramid_levels": 1},
+    },
+}
+
+
+def _after_registration_metrics(
+    movie: np.ndarray, registered: np.ndarray, initial_template: np.ndarray, template: np.ndarray, n_components: int,
+) -> dict:
+    """The metrics that depend on registration OUTPUT -- shared by every
+    path that already has a registered movie and its templates in hand
+    (Apply, the method-comparison stage, and the parameter sweep), as
+    opposed to sv_before/mcm_before, which depend only on the INPUT
+    movie and so are computed once per comparison/sweep run rather than
+    once per candidate (see _run_method_comparison/_run_parameter_sweep)."""
+    sv_after, pc_after = spatiotemporal_svd(registered, n_components=n_components)
+    return {
+        "mmd": mean_max_intensity_difference(movie, registered),
+        "mcm_after": mean_correlation_to_reference(registered),
+        "ecc": enhanced_correlation_coefficient(initial_template, template),
+        "sv_after": sv_after,
+        "pc_after": pc_after,
+    }
+
+
+def _without_pc_after(after: dict) -> dict:
+    """_after_registration_metrics' output, minus pc_after -- used by
+    the method-comparison and parameter-sweep stages (_register_and_score,
+    _run_sweep_candidate), neither of which needs the spatial PC maps
+    for their results table. A dict comprehension rather than hand-listing
+    the 4 keys to keep, so a future field added to _after_registration_metrics
+    is carried through automatically instead of silently dropped."""
+    return {key: value for key, value in after.items() if key != "pc_after"}
+
 
 def _run_and_assess(movie: np.ndarray, method: str, n_components: int, **kwargs) -> dict:
     """Runs off the GUI thread: registration plus every metric needed to
@@ -94,20 +152,15 @@ def _run_and_assess(movie: np.ndarray, method: str, n_components: int, **kwargs)
 
     registered, shifts, template, initial_template = motion_correct(movie, method=method, **kwargs)
 
-    mmd = mean_max_intensity_difference(movie, registered)
-    sv_after, pc_after = spatiotemporal_svd(registered, n_components=n_components)
+    after = _after_registration_metrics(movie, registered, initial_template, template, n_components)
     return {
         "registered": registered,
         "shifts": shifts,
         "template": template,
         "initial_template": initial_template,
-        "mmd": mmd,
         "mcm_before": mcm_before,
-        "mcm_after": mean_correlation_to_reference(registered),
-        "ecc": enhanced_correlation_coefficient(initial_template, template),
         "sv_before": sv_before,
-        "sv_after": sv_after,
-        "pc_after": pc_after,
+        **after,
     }
 
 
@@ -164,16 +217,13 @@ def _register_and_score(
     never holds more than one method's movie-shaped arrays alive at a
     time."""
     registered, _shifts, template, initial_template = motion_correct(movie, method=method)
-    sv_after, _pc_after = spatiotemporal_svd(registered, n_components=n_components)
+    after = _after_registration_metrics(movie, registered, initial_template, template, n_components)
     return {
         "method_key": method,
         "params": {**params, "n_components": n_components},
-        "mmd": mean_max_intensity_difference(movie, registered),
         "mcm_before": mcm_before,
-        "mcm_after": mean_correlation_to_reference(registered),
-        "ecc": enhanced_correlation_coefficient(initial_template, template),
         "sv_before": sv_before,
-        "sv_after": sv_after,
+        **_without_pc_after(after),
     }
 
 
@@ -192,6 +242,52 @@ def _run_method_comparison(movie: np.ndarray, n_components: int) -> list[dict]:
     return rank_candidates(candidates)
 
 
+def _run_sweep_candidate(
+    movie: np.ndarray, method: str, n_components: int, sv_before: np.ndarray, mcm_before: float, params: dict,
+) -> dict:
+    """The run_candidate callback orbit.motion_sweep.sweep_method calls
+    once per parameter combination -- ``params`` is already in
+    motion_correct's own kwarg names (see _SWEEP_SPECS), so it's passed
+    straight through with no translation. Returns just the metrics;
+    sweep_method attaches "params" itself (see its own _SweepRunner)."""
+    registered, _shifts, template, initial_template = motion_correct(movie, method=method, **params)
+    after = _after_registration_metrics(movie, registered, initial_template, template, n_components)
+    return {"mcm_before": mcm_before, "sv_before": sv_before, **_without_pc_after(after)}
+
+
+def _run_parameter_sweep(movie: np.ndarray, method: str, n_components: int) -> list[dict]:
+    """Parameter-sweep stage for one already-chosen method: a small
+    warm-start grid over _SWEEP_SPECS[method]'s 2 highest-impact
+    parameters, then a coordinate (one-at-a-time) search over the rest,
+    seeded from the grid's winner (orbit.motion_sweep.sweep_method).
+    Independent of the method-comparison stage above -- can be launched
+    directly against a single method the user has already settled on."""
+    sv_before, _pc_before = spatiotemporal_svd(movie, n_components=n_components)
+    mcm_before = mean_correlation_to_reference(movie)
+    spec = _SWEEP_SPECS[method]
+    return sweep_method(
+        spec["fixed"], spec["grid"], spec["coordinate"],
+        run_candidate=lambda params: _run_sweep_candidate(movie, method, n_components, sv_before, mcm_before, params),
+    )
+
+
+# _SWEEP_SPECS is in motion_correct's own algorithm-kwarg names, which
+# for PatchWarp disagree with this tab's widget-facing names (rigid and
+# patch happen to already match, since their widgets were named after
+# the algorithm's own kwargs to begin with) -- translates a sweep
+# winner's params before handing them to restore_params, which expects
+# the same widget-facing schema _current_fingerprint produces. Keys not
+# in this map (every rigid/patch key, and PatchWarp's own
+# ecc_iterations/overlap_frac/pyramid_levels) pass through unchanged.
+_PATCHWARP_SWEEP_TO_WIDGET_KEYS = {"grid_size": "patchwarp_grid", "rigid_max_shift": "max_shift", "rigid_n_iter": "n_iter"}
+
+
+def _sweep_params_to_widget_params(method: str, params: dict) -> dict:
+    if method != "patchwarp":
+        return dict(params)
+    return {_PATCHWARP_SWEEP_TO_WIDGET_KEYS.get(key, key): value for key, value in params.items()}
+
+
 class MotionCorrectionTab(StageTab):
     _stage_name = "Motion correction"
     _result_key = "registered"
@@ -201,6 +297,8 @@ class MotionCorrectionTab(StageTab):
 
     def __init__(self, state: AppState, parent=None) -> None:
         self._compare_worker = None
+        self._sweep_worker = None
+        self._sweep_method_key: str | None = None
         super().__init__(state, apply_label="Apply Motion Correction", parent=parent)
         self.on_modality_changed()  # reflects state.volumetric's initial value, if already set
 
@@ -216,6 +314,18 @@ class MotionCorrectionTab(StageTab):
         self.upsample_spin = make_spinbox(1, 200, 20)
         self.n_iter_spin = make_spinbox(1, 20, 1)
         self.grid_size_spin = make_spinbox(4, 2000, 32)
+        # max_dev used to be auto-derived from max_shift (max(1.0, max_shift / 3))
+        # rather than its own widget -- changed so the parameter sweep (see
+        # _SWEEP_SPECS) can vary it independently; default matches
+        # patch_motion_correct's own default (3.0), not the old derived
+        # value, so this widget has exactly one source of truth for it.
+        self.max_dev_spin = make_spinbox(0, 200, 3.0, decimal=True)
+        # bin_width used to have no widget at all (relied on
+        # rigid_motion_correct/patch_motion_correct's own default of 200) --
+        # only affects Apply/the preview run; a chunked Commit always
+        # overrides it with StageTab's own I/O chunk size (see
+        # _chunked_commit) regardless of this widget's value.
+        self.bin_width_spin = make_spinbox(10, 5000, 200)
         self.patchwarp_grid_spin = make_spinbox(1, 16, 4)
         self.overlap_frac_spin = make_spinbox(0.0, 0.5, 0.1, step=0.05, decimal=True)
         self.ecc_iterations_spin = make_spinbox(1, 500, 30)
@@ -227,6 +337,14 @@ class MotionCorrectionTab(StageTab):
         self.params_dialog.add_row("upsample_factor (rigid/patch-based only)", self.upsample_spin)
         self.params_dialog.add_row("n_iter (rigid stage, all methods)", self.n_iter_spin)
         self.params_dialog.add_row("grid_size in pixels (patch-based only)", self.grid_size_spin)
+        self.params_dialog.add_row(
+            "max_dev, max per-patch deviation from the whole-frame shift (patch-based only)", self.max_dev_spin
+        )
+        self.params_dialog.add_row(
+            "bin_width, template refresh interval in frames (rigid/patch-based, Apply/preview only "
+            "-- Commit on a large movie uses its own chunk size instead)",
+            self.bin_width_spin,
+        )
         self.params_dialog.add_row("patch grid (N x N, PatchWarp only)", self.patchwarp_grid_spin)
         self.params_dialog.add_row("overlap_frac (PatchWarp only)", self.overlap_frac_spin)
         self.params_dialog.add_row("ecc_iterations (PatchWarp only)", self.ecc_iterations_spin)
@@ -247,6 +365,15 @@ class MotionCorrectionTab(StageTab):
         )
         self.compare_btn.clicked.connect(self._compare_methods)
         controls_row.addWidget(self.compare_btn)
+        self.sweep_btn = QPushButton("Sweep Parameters...")
+        self.sweep_btn.setEnabled(False)
+        self.sweep_btn.setToolTip(
+            "Sweeps the CURRENTLY SELECTED method's parameters: a small warm-start grid over "
+            "its 2 highest-impact parameters, then a one-at-a-time search over the rest, "
+            "seeded from the grid's winner. Independent of Compare Methods."
+        )
+        self.sweep_btn.clicked.connect(self._sweep_parameters)
+        controls_row.addWidget(self.sweep_btn)
         controls_row.addWidget(self.commit_controls)
         controls_row.addStretch()
         return controls_row
@@ -268,19 +395,21 @@ class MotionCorrectionTab(StageTab):
         pc_layout.addWidget(self.pc_slideshow)
         self.panel.add_metric_widget(pc_container)
 
-    def _compare_available(self) -> bool:
-        """Whether Compare Methods should be enabled right now -- mirrors
-        commit_controls' own apply-enabled condition, since method
-        comparison only runs the 2D methods and needs data loaded. One
-        place for this so _on_data_reset, on_modality_changed, and the
-        compare worker's own finished/failed handlers can't drift apart
-        -- a handler that instead hardcoded True would re-enable the
-        button even with no data loaded or with volumetric data active,
-        if either flipped while the comparison was running."""
+    def _method_tools_available(self) -> bool:
+        """Whether Compare Methods/Sweep Parameters should be enabled
+        right now -- mirrors commit_controls' own apply-enabled
+        condition, since both only run the 2D methods (_SWEEP_SPECS has
+        no volumetric entry) and need data loaded. One place for this so
+        _on_data_reset, on_modality_changed, and each worker's own
+        finished/failed handlers can't drift apart -- a handler that
+        instead hardcoded True would re-enable a button even with no
+        data loaded or with volumetric data active, if either flipped
+        while that worker was running."""
         return self.state.active_data() is not None and not self.state.volumetric
 
     def _on_data_reset(self) -> None:
-        self.compare_btn.setEnabled(self._compare_available())
+        self.compare_btn.setEnabled(self._method_tools_available())
+        self.sweep_btn.setEnabled(self._method_tools_available())
 
     def _current_fingerprint(self) -> dict:
         """Only the fields the *selected* method actually uses -- e.g.
@@ -289,9 +418,9 @@ class MotionCorrectionTab(StageTab):
         fields) would misrepresent what this commit actually ran with,
         both in a saved session and in the "Generate Report" PDF. Mirrors
         _method_and_kwargs's own per-method branching, kept separate
-        from it since that one also needs init_batch/max_dev (derived,
-        not user-set) and algorithm-facing key names (rigid_max_shift)
-        rather than these widget-facing ones."""
+        from it since that one also needs init_batch (never user-set)
+        and algorithm-facing key names (rigid_max_shift) rather than
+        these widget-facing ones."""
         method_text = self.method_combo.currentText()
         params = dict(
             method=method_text, max_shift=self.max_shift_spin.value(), n_iter=self.n_iter_spin.value(),
@@ -299,9 +428,12 @@ class MotionCorrectionTab(StageTab):
         )
         if method_text.startswith("Rigid"):
             params["upsample_factor"] = self.upsample_spin.value()
+            params["bin_width"] = self.bin_width_spin.value()
         elif method_text.startswith("Patch-based"):
             params["upsample_factor"] = self.upsample_spin.value()
             params["grid_size"] = self.grid_size_spin.value()
+            params["max_dev"] = self.max_dev_spin.value()
+            params["bin_width"] = self.bin_width_spin.value()
         else:  # PatchWarp
             params["patchwarp_grid"] = self.patchwarp_grid_spin.value()
             params["overlap_frac"] = self.overlap_frac_spin.value()
@@ -309,16 +441,26 @@ class MotionCorrectionTab(StageTab):
             params["pyramid_levels"] = self.pyramid_levels_spin.value()
         return params
 
+    def _param_spins(self) -> dict:
+        """Every widget-facing param key restore_params knows how to set,
+        keyed to its spin box -- pulled out of restore_params itself so
+        a test can check _SWEEP_SPECS/_sweep_params_to_widget_params'
+        keys are actually a subset of this, rather than that only being
+        a hand-written comment's promise (see test_motion_correction_tab.py's
+        test_sweep_specs_translate_to_keys_restore_params_recognizes)."""
+        return {
+            "max_shift": self.max_shift_spin, "upsample_factor": self.upsample_spin,
+            "n_iter": self.n_iter_spin, "grid_size": self.grid_size_spin,
+            "max_dev": self.max_dev_spin, "bin_width": self.bin_width_spin,
+            "patchwarp_grid": self.patchwarp_grid_spin, "overlap_frac": self.overlap_frac_spin,
+            "ecc_iterations": self.ecc_iterations_spin, "pyramid_levels": self.pyramid_levels_spin,
+            "n_components": self.pc_count_spin,
+        }
+
     def restore_params(self, params: dict) -> None:
         if "method" in params:
             self.method_combo.setCurrentText(params["method"])
-        for key, spin in (
-            ("max_shift", self.max_shift_spin), ("upsample_factor", self.upsample_spin),
-            ("n_iter", self.n_iter_spin), ("grid_size", self.grid_size_spin),
-            ("patchwarp_grid", self.patchwarp_grid_spin), ("overlap_frac", self.overlap_frac_spin),
-            ("ecc_iterations", self.ecc_iterations_spin), ("pyramid_levels", self.pyramid_levels_spin),
-            ("n_components", self.pc_count_spin),
-        ):
+        for key, spin in self._param_spins().items():
             if key in params:
                 spin.setValue(params[key])
 
@@ -346,11 +488,11 @@ class MotionCorrectionTab(StageTab):
         if method in ("rigid", "patch"):
             kwargs = dict(
                 max_shift=max_shift, upsample_factor=self.upsample_spin.value(), n_iter=n_iter,
-                init_batch=init_batch,
+                init_batch=init_batch, bin_width=self.bin_width_spin.value(),
             )
             if method == "patch":
                 kwargs["grid_size"] = self.grid_size_spin.value()
-                kwargs["max_dev"] = max(1.0, max_shift / 3)
+                kwargs["max_dev"] = self.max_dev_spin.value()
         else:
             kwargs = dict(
                 grid_size=self.patchwarp_grid_spin.value(), overlap_frac=self.overlap_frac_spin.value(),
@@ -369,6 +511,31 @@ class MotionCorrectionTab(StageTab):
             _run_and_assess, movie, method, on_success=self._on_finished, on_failure=self._on_failed, **kwargs,
         )
 
+    def _disable_controls_for_background_job(self) -> None:
+        """Shared by _compare_methods and _sweep_parameters -- both are
+        independent FunctionWorkers that share self.busy_bar with each
+        other and with Apply/Commit's own worker, so only one may run at
+        a time: Compare Methods and Sweep Parameters disable each other
+        (a user clicking both in quick succession would otherwise race
+        two workers over one busy_bar), and Apply/Commit are disabled
+        for the same reason a chunked Commit already disables them
+        during ITS OWN worker (see StageTab._start_chunked_commit)."""
+        self.compare_btn.setEnabled(False)
+        self.sweep_btn.setEnabled(False)
+        self.commit_controls.set_apply_enabled(False)
+        self.commit_controls.set_commit_enabled(False)
+
+    def _restore_controls_after_background_job(self) -> None:
+        """Inverse of _disable_controls_for_background_job -- recomputed
+        from the actual current state (_method_tools_available(),
+        self._pending_result) rather than unconditionally re-enabled, so
+        a data reset or volumetric toggle that happened mid-run isn't
+        overwritten once the job finishes."""
+        self.compare_btn.setEnabled(self._method_tools_available())
+        self.sweep_btn.setEnabled(self._method_tools_available())
+        self.commit_controls.set_apply_enabled(self.state.active_data() is not None)
+        self.commit_controls.set_commit_enabled(self._pending_result is not None)
+
     def _compare_methods(self) -> None:
         """Runs the method-comparison stage (_run_method_comparison) in
         the background and shows its ranking in a MethodComparisonDialog
@@ -377,37 +544,22 @@ class MotionCorrectionTab(StageTab):
         already sitting in the panel. "Use This Method" only populates
         the parameter widgets via restore_params; the user still has to
         click Apply/Commit themselves, same as every other StageTab
-        action -- comparison never applies or commits on its own.
-
-        Apply and Commit are disabled for the run's duration too (both
-        share self.busy_bar with this worker, and Commit would otherwise
-        be free to fire while a *different* FunctionWorker is already
-        using it) -- restored in _on_compare_finished/_on_compare_failed
-        from the actual state (_compare_available(), self._pending_result)
-        rather than unconditionally, so a data reset or volumetric toggle
-        that happened mid-run isn't overwritten once this finishes."""
+        action -- comparison never applies or commits on its own."""
         movie = self.state.active_data()
         if movie is None:
             QMessageBox.warning(self, "No data", "Load data on the Load tab first.")
             return
 
-        self.compare_btn.setEnabled(False)
-        self.commit_controls.set_apply_enabled(False)
-        self.commit_controls.set_commit_enabled(False)
+        self._disable_controls_for_background_job()
         self._compare_worker = run_worker(
             self.busy_bar, "Comparing motion correction methods (running each once with its own defaults)...",
             _run_method_comparison, preview_slice(movie), self.pc_count_spin.value(),
             on_success=self._on_compare_finished, on_failure=self._on_compare_failed,
         )
 
-    def _restore_controls_after_compare(self) -> None:
-        self.compare_btn.setEnabled(self._compare_available())
-        self.commit_controls.set_apply_enabled(self.state.active_data() is not None)
-        self.commit_controls.set_commit_enabled(self._pending_result is not None)
-
     def _on_compare_finished(self, ranked: list[dict]) -> None:
         self.busy_bar.stop("")
-        self._restore_controls_after_compare()
+        self._restore_controls_after_background_job()
         dialog = MethodComparisonDialog(ranked, _METHOD_LABELS, parent=self)
         if dialog.exec() and dialog.selected_params is not None:
             self.restore_params(dialog.selected_params)
@@ -418,8 +570,48 @@ class MotionCorrectionTab(StageTab):
 
     def _on_compare_failed(self, message: str) -> None:
         self.busy_bar.stop("Comparison failed.")
-        self._restore_controls_after_compare()
+        self._restore_controls_after_background_job()
         QMessageBox.critical(self, "Method comparison failed", message)
+
+    def _sweep_parameters(self) -> None:
+        """Runs the parameter-sweep stage (_run_parameter_sweep) for
+        whichever method is CURRENTLY SELECTED in the combo, in the
+        background, and shows its ranking in a ParameterSweepDialog --
+        independent of _compare_methods (no method comparison needs to
+        run first) and, like it, never touches self.worker/_pending_result/
+        Commit on its own. The method is captured now (self._sweep_method_key)
+        rather than re-read from the combo once the worker finishes, so
+        a method switch while the sweep is running can't mislabel its
+        own results."""
+        movie = self.state.active_data()
+        if movie is None:
+            QMessageBox.warning(self, "No data", "Load data on the Load tab first.")
+            return
+
+        self._sweep_method_key, _ = self._method_and_kwargs(init_batch=1)  # method key only; kwargs unused here
+        self._disable_controls_for_background_job()
+        self._sweep_worker = run_worker(
+            self.busy_bar, "Sweeping parameters (grid warm start, then a one-at-a-time search)...",
+            _run_parameter_sweep, preview_slice(movie), self._sweep_method_key, self.pc_count_spin.value(),
+            on_success=self._on_sweep_finished, on_failure=self._on_sweep_failed,
+        )
+
+    def _on_sweep_finished(self, ranked: list[dict]) -> None:
+        self.busy_bar.stop("")
+        self._restore_controls_after_background_job()
+        dialog = ParameterSweepDialog(ranked, _METHOD_LABELS[self._sweep_method_key], parent=self)
+        if dialog.exec() and dialog.selected_params is not None:
+            widget_params = _sweep_params_to_widget_params(self._sweep_method_key, dialog.selected_params)
+            self.restore_params(widget_params)
+            self.status_label.setText(
+                f"Adopted a parameter combination from the {_METHOD_LABELS[self._sweep_method_key]} sweep -- "
+                "click Apply to run it."
+            )
+
+    def _on_sweep_failed(self, message: str) -> None:
+        self.busy_bar.stop("Sweep failed.")
+        self._restore_controls_after_background_job()
+        QMessageBox.critical(self, "Parameter sweep failed", message)
 
     def _chunked_commit(self, source: np.ndarray, output_path: Path) -> np.ndarray:
         method, kwargs = self._method_and_kwargs(init_batch=min(source.shape[-1], 5000))
@@ -428,6 +620,12 @@ class MotionCorrectionTab(StageTab):
                 "PatchWarp doesn't yet support committing a memory-mapped movie -- use Rigid or "
                 "Patch-based for very large files, or turn off memory mapping on the Load tab."
             )
+        # Overrides whatever bin_width_spin holds -- a memmap Commit's
+        # bin_width IS its I/O chunk size (see _register_in_chunks),
+        # which must track self._chunk_frames to keep peak memory
+        # bounded; the widget's own value only ever applies to Apply's
+        # preview-sized, non-chunked run (see bin_width_spin's own
+        # comment in _build_controls_row).
         kwargs["bin_width"] = self._chunk_frames
         output = create_fits_memmap(output_path, source.shape, np.float32)
         fn = rigid_motion_correct if method == "rigid" else patch_motion_correct
@@ -491,7 +689,8 @@ class MotionCorrectionTab(StageTab):
             item.setToolTip("Not yet available for volumetric data." if volumetric else "")
         if volumetric and self.method_combo.currentIndex() != 0:
             self.method_combo.setCurrentIndex(0)
-        self.compare_btn.setEnabled(self._compare_available())
+        self.compare_btn.setEnabled(self._method_tools_available())
+        self.sweep_btn.setEnabled(self._method_tools_available())
 
     def _start_worker_volumetric(self, movie: np.ndarray) -> None:
         self._pending_step_label = "Rigid (3D)"
