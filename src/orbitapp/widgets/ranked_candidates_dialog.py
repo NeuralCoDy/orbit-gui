@@ -45,7 +45,7 @@ class RankedCandidatesDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.selected_params: dict | None = None
+        self.selected_candidate: dict | None = None  # the full ranked row; ["params"] is its params dict
         self._ranked = ranked
 
         outer = QVBoxLayout(self)
@@ -78,5 +78,5 @@ class RankedCandidatesDialog(QDialog):
         row = self.table.currentRow()
         if row < 0:
             return
-        self.selected_params = self._ranked[row]["params"]
+        self.selected_candidate = self._ranked[row]
         self.accept()

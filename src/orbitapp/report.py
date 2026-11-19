@@ -230,6 +230,11 @@ _METRIC_NOTES = {
     "mmd": r"mMD: difference in mean max-intensity-projection intensity, after minus before.",
     "ecc": r"ECC: Pearson correlation between the initial and final registration templates.",
     "mcm_before": r"mCM: mean per-frame Pearson correlation to a reference (mean) image.",
+    "adopted_score": (
+        r"Composite ranking score (equal-weighted mMD, mCM gain, and SVD spectrum tightening) of the "
+        r"method/parameter combination adopted from the comparison or sweep stage named in "
+        r"\texttt{adopted\_from}, out of \texttt{adopted\_candidate\_count} candidates considered."
+    ),
 }
 
 

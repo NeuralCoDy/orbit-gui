@@ -309,14 +309,14 @@ class _FakeRankingDialog:
     def __init__(self, ranked, extra, parent=None, accept_row=None):
         self.ranked = ranked
         self.extra = extra  # method_labels (comparison) or method_label (sweep) -- unused by these tests
-        self.selected_params = None
+        self.selected_candidate = None
         self._accept_row = accept_row
         type(self).last_instance = self
 
     def exec(self):
         if self._accept_row is None:
             return 0
-        self.selected_params = self.ranked[self._accept_row]["params"]
+        self.selected_candidate = self.ranked[self._accept_row]
         return 1
 
 
@@ -515,6 +515,149 @@ def test_sweep_specs_translate_to_keys_restore_params_recognizes():
         swept = {**spec["grid"], **spec["coordinate"]}
         widget_params = _sweep_params_to_widget_params(method, {key: 0 for key in swept})
         assert set(widget_params) <= known_keys, f"{method}: unrecognized keys {set(widget_params) - known_keys}"
+
+
+# -- Adopted-candidate provenance recorded on commit --------------------
+
+
+def test_commit_after_adopting_a_comparison_winner_records_its_score_and_candidate_count(monkeypatch):
+    _patch_dialog(monkeypatch, "MethodComparisonDialog", _FakeComparisonDialog, accept_row=0)
+
+    state = AppState()
+    state.load("movie.tif", _comparison_movie())
+    tab = MotionCorrectionTab(state)
+    tab.on_data_loaded()
+
+    tab._compare_methods()
+    _wait(tab._compare_worker, timeout=30000)
+    winner = _FakeComparisonDialog.last_instance.ranked[0]
+
+    tab._apply()
+    _wait(tab.worker)
+    tab._commit()
+    _wait(tab.worker)
+
+    metrics = state.steps[-1].metrics
+    assert metrics["adopted_from"] == "Method comparison"
+    assert metrics["adopted_score"] == winner["score"]
+    assert metrics["adopted_candidate_count"] == len(_FakeComparisonDialog.last_instance.ranked)
+
+
+def test_commit_after_adopting_a_sweep_winner_records_its_score_and_candidate_count(monkeypatch):
+    _patch_dialog(monkeypatch, "ParameterSweepDialog", _FakeSweepDialog, accept_row=0)
+
+    state = AppState()
+    state.load("movie.tif", _comparison_movie())
+    tab = MotionCorrectionTab(state)
+    tab.on_data_loaded()
+    tab.method_combo.setCurrentText("Rigid")
+
+    tab._sweep_parameters()
+    _wait(tab._sweep_worker, timeout=60000)
+    winner = _FakeSweepDialog.last_instance.ranked[0]
+
+    tab._apply()
+    _wait(tab.worker)
+    tab._commit()
+    _wait(tab.worker)
+
+    metrics = state.steps[-1].metrics
+    assert metrics["adopted_from"] == "Parameter sweep"
+    assert metrics["adopted_score"] == winner["score"]
+    assert metrics["adopted_candidate_count"] == len(_FakeSweepDialog.last_instance.ranked)
+
+
+def test_commit_metrics_omit_adoption_info_if_a_parameter_changed_after_adopting(monkeypatch):
+    # Regression check: adopting a winner, then tweaking a widget by hand
+    # before Apply, must not mislabel the resulting commit with a score
+    # that no longer describes what actually ran.
+    _patch_dialog(monkeypatch, "MethodComparisonDialog", _FakeComparisonDialog, accept_row=0)
+
+    state = AppState()
+    state.load("movie.tif", _comparison_movie())
+    tab = MotionCorrectionTab(state)
+    tab.on_data_loaded()
+
+    tab._compare_methods()
+    _wait(tab._compare_worker, timeout=30000)
+    tab.max_shift_spin.setValue(tab.max_shift_spin.value() + 1)  # touched after adopting
+
+    tab._apply()
+    _wait(tab.worker)
+    tab._commit()
+    _wait(tab.worker)
+
+    metrics = state.steps[-1].metrics
+    assert "adopted_from" not in metrics
+    assert "adopted_score" not in metrics
+    assert "adopted_candidate_count" not in metrics
+
+
+def test_commit_metrics_omit_adoption_info_after_committing_and_applying_again_unchanged(monkeypatch):
+    # Regression check: Commit replaces state.active_data() with the
+    # just-corrected movie, so clicking Apply again afterward -- even
+    # with every widget untouched -- runs against different data. The
+    # staleness guard has to catch this via movie identity, not just by
+    # comparing parameter values (which would look unchanged).
+    _patch_dialog(monkeypatch, "MethodComparisonDialog", _FakeComparisonDialog, accept_row=0)
+
+    state = AppState()
+    state.load("movie.tif", _comparison_movie())
+    tab = MotionCorrectionTab(state)
+    tab.on_data_loaded()
+
+    tab._compare_methods()
+    _wait(tab._compare_worker, timeout=30000)
+
+    tab._apply()
+    _wait(tab.worker)
+    tab._commit()
+    _wait(tab.worker)
+    assert "adopted_from" in state.steps[-1].metrics  # sanity: the first commit still has it
+
+    tab._apply()  # same widgets, but now against the just-committed movie
+    _wait(tab.worker)
+    tab._commit()
+    _wait(tab.worker)
+
+    assert "adopted_from" not in state.steps[-1].metrics
+
+
+def test_adopted_provenance_cleared_when_modality_toggles_to_volumetric(monkeypatch):
+    # Regression check: on_modality_changed switches Apply onto an
+    # entirely different (3D rigid) code path without reloading data, so
+    # a candidate adopted beforehand no longer describes what Apply is
+    # about to run -- same reasoning _on_data_reset already applies.
+    _patch_dialog(monkeypatch, "MethodComparisonDialog", _FakeComparisonDialog, accept_row=0)
+
+    state = AppState()
+    state.load("movie.tif", _comparison_movie())
+    tab = MotionCorrectionTab(state)
+    tab.on_data_loaded()
+
+    tab._compare_methods()
+    _wait(tab._compare_worker, timeout=30000)
+    assert tab._adopted_provenance is not None
+
+    state.volumetric = True
+    tab.on_modality_changed()
+
+    assert tab._adopted_provenance is None
+
+
+def test_commit_metrics_omit_adoption_info_when_nothing_was_ever_adopted():
+    state = AppState()
+    state.load("movie.tif", _comparison_movie())
+    tab = MotionCorrectionTab(state)
+    tab.on_data_loaded()
+
+    tab._apply()
+    _wait(tab.worker)
+    tab._commit()
+    _wait(tab.worker)
+
+    metrics = state.steps[-1].metrics
+    assert "adopted_from" not in metrics
 
 
 def test_turning_volumetric_off_leaves_the_2d_path_unaffected(tmp_path):

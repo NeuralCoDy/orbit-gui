@@ -299,6 +299,11 @@ class MotionCorrectionTab(StageTab):
         self._compare_worker = None
         self._sweep_worker = None
         self._sweep_method_key: str | None = None
+        # Set by _record_adoption() when the user clicks "Use This Method"/
+        # "Use These Params" in either results dialog -- see that method
+        # and _adopted_metrics for how this is used (and invalidated) at
+        # commit time.
+        self._adopted_provenance: dict | None = None
         super().__init__(state, apply_label="Apply Motion Correction", parent=parent)
         self.on_modality_changed()  # reflects state.volumetric's initial value, if already set
 
@@ -410,6 +415,7 @@ class MotionCorrectionTab(StageTab):
     def _on_data_reset(self) -> None:
         self.compare_btn.setEnabled(self._method_tools_available())
         self.sweep_btn.setEnabled(self._method_tools_available())
+        self._adopted_provenance = None
 
     def _current_fingerprint(self) -> dict:
         """Only the fields the *selected* method actually uses -- e.g.
@@ -465,7 +471,44 @@ class MotionCorrectionTab(StageTab):
                 spin.setValue(params[key])
 
     def _extract_metrics(self, result: dict) -> dict:
-        return dict(mmd=result["mmd"], mcm_before=result["mcm_before"], mcm_after=result["mcm_after"], ecc=result["ecc"])
+        metrics = dict(
+            mmd=result["mmd"], mcm_before=result["mcm_before"], mcm_after=result["mcm_after"], ecc=result["ecc"]
+        )
+        metrics.update(self._adopted_metrics())
+        return metrics
+
+    def _record_adoption(self, source: str, candidate: dict, candidate_count: int) -> None:
+        """Called right after restore_params() in _on_compare_finished/
+        _on_sweep_finished -- snapshots the just-adopted candidate's own
+        score and how many candidates it was ranked against, plus a
+        fingerprint of "what Apply will run against right now" in the
+        exact (movie identity, params) shape StageTab._apply() itself
+        uses for self._pending_fingerprint (see _adopted_metrics).
+        Matching that shape, rather than comparing params alone, matters
+        because the movie Apply runs against can change identity without
+        any widget changing -- e.g. Commit replaces state.active_data()
+        with the just-corrected movie, so clicking Apply again (even with
+        every widget untouched) is a materially different run that this
+        adoption no longer describes."""
+        movie = self.state.active_data()
+        fingerprint = (id(movie), tuple(sorted(self._current_fingerprint().items())))
+        self._adopted_provenance = {
+            "adopted_from": source, "adopted_score": candidate["score"],
+            "adopted_candidate_count": candidate_count, "fingerprint": fingerprint,
+        }
+
+    def _adopted_metrics(self) -> dict:
+        """The score/candidate-count of whichever comparison/sweep
+        candidate is currently adopted, for the Commit this Apply run
+        feeds into -- empty if nothing was ever adopted, or if its
+        fingerprint (see _record_adoption) no longer matches
+        self._pending_fingerprint, the same (movie identity, params)
+        pair StageTab._apply() just set for THIS run."""
+        if self._adopted_provenance is None:
+            return {}
+        if self._adopted_provenance["fingerprint"] != self._pending_fingerprint:
+            return {}
+        return {key: value for key, value in self._adopted_provenance.items() if key != "fingerprint"}
 
     def _method_and_kwargs(self, init_batch: int) -> tuple[str, dict]:
         """The algorithm name + kwargs _start_worker/_chunked_commit both
@@ -561,11 +604,12 @@ class MotionCorrectionTab(StageTab):
         self.busy_bar.stop("")
         self._restore_controls_after_background_job()
         dialog = MethodComparisonDialog(ranked, _METHOD_LABELS, parent=self)
-        if dialog.exec() and dialog.selected_params is not None:
-            self.restore_params(dialog.selected_params)
+        if dialog.exec() and dialog.selected_candidate is not None:
+            winner_params = dialog.selected_candidate["params"]
+            self.restore_params(winner_params)
+            self._record_adoption("Method comparison", dialog.selected_candidate, len(ranked))
             self.status_label.setText(
-                f"Adopted {dialog.selected_params['method']}'s defaults from method comparison -- "
-                "click Apply to run it."
+                f"Adopted {winner_params['method']}'s defaults from method comparison -- click Apply to run it."
             )
 
     def _on_compare_failed(self, message: str) -> None:
@@ -600,9 +644,12 @@ class MotionCorrectionTab(StageTab):
         self.busy_bar.stop("")
         self._restore_controls_after_background_job()
         dialog = ParameterSweepDialog(ranked, _METHOD_LABELS[self._sweep_method_key], parent=self)
-        if dialog.exec() and dialog.selected_params is not None:
-            widget_params = _sweep_params_to_widget_params(self._sweep_method_key, dialog.selected_params)
+        if dialog.exec() and dialog.selected_candidate is not None:
+            widget_params = _sweep_params_to_widget_params(
+                self._sweep_method_key, dialog.selected_candidate["params"]
+            )
             self.restore_params(widget_params)
+            self._record_adoption("Parameter sweep", dialog.selected_candidate, len(ranked))
             self.status_label.setText(
                 f"Adopted a parameter combination from the {_METHOD_LABELS[self._sweep_method_key]} sweep -- "
                 "click Apply to run it."
@@ -691,6 +738,11 @@ class MotionCorrectionTab(StageTab):
             self.method_combo.setCurrentIndex(0)
         self.compare_btn.setEnabled(self._method_tools_available())
         self.sweep_btn.setEnabled(self._method_tools_available())
+        # The Volumetric toggle changes which code path Apply runs
+        # (2D vs. 3D rigid) without reloading data, so a candidate
+        # adopted before the toggle no longer describes what Apply is
+        # about to do -- same reasoning as _on_data_reset clearing this.
+        self._adopted_provenance = None
 
     def _start_worker_volumetric(self, movie: np.ndarray) -> None:
         self._pending_step_label = "Rigid (3D)"
