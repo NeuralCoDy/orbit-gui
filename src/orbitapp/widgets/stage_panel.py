@@ -39,6 +39,7 @@ class StagePanel(QWidget):
         self._titles = {"before": before_title, "after": after_title}
         self._button_rows: dict[str, QHBoxLayout] = {}
         self._button_containers: dict[str, QWidget] = {}
+        self._extra_movie_keys: list[str] = []  # keys added via add_extra_movie_button, e.g. Denoising's "residual"
         self._volumetric = False
 
         layout = QVBoxLayout(self)
@@ -93,6 +94,7 @@ class StagePanel(QWidget):
         self._movies[key] = None
         self._players[key] = None
         self._titles[key] = label
+        self._extra_movie_keys.append(key)
         play_btn = QPushButton(label)
         play_btn.clicked.connect(lambda _checked=False, key=key: self._play_movie(key))
         self._button_rows[column].addWidget(play_btn, 1)
@@ -132,6 +134,23 @@ class StagePanel(QWidget):
 
     def set_after_movie(self, movie: np.ndarray | None) -> None:
         self.set_movie("after", movie)
+
+    def clear_candidate_movies(self) -> None:
+        """Releases every movie reference that belongs to the last Apply
+        candidate: the "after" slot (2D and, for volumetric data, its 3D
+        volume) plus any extra slot a stage registered via
+        add_extra_movie_button, e.g. Denoising's residual movie. Without
+        the extra-slot part, a stage like Denoising kept its full-size
+        residual movie alive forever after the very first Apply, even
+        once the pipeline had moved past it -- the same kind of leak
+        StageTab._clear_stale_candidate already fixed for "after", just
+        missed for a slot added later. "before" is deliberately left
+        alone here: it previews the current INPUT movie, not a
+        candidate, and stays valid until the next on_data_loaded."""
+        self.set_after_movie(None)
+        self.set_after_volume(None)
+        for key in self._extra_movie_keys:
+            self.set_movie(key, None)
 
     def _play_movie(self, key: str) -> None:
         movie = self._movies[key]

@@ -124,6 +124,27 @@ def test_stage_panel_extra_movie_button_sits_beside_play_movie_not_below_it():
     assert panel._button_rows["before"].count() == 1
 
 
+def test_clear_candidate_movies_releases_after_and_every_extra_slot():
+    # Regression test: a stage's extra movie slot (e.g. Denoising's
+    # residual, added via add_extra_movie_button) used to be invisible
+    # to StageTab's own stale-candidate cleanup, which only knew about
+    # "after" -- so that slot's full-size array stayed referenced
+    # forever once rendered even once. clear_candidate_movies is what
+    # StageTab._clear_stale_candidate now calls instead.
+    panel = StagePanel(before_title="Raw", after_title="Corrected")
+    panel.add_extra_movie_button("after", "residual", "Play Residual Movie")
+    panel.set_before_movie(np.zeros((5, 5, 3)))
+    panel.set_after_movie(np.ones((5, 5, 3)))
+    panel.set_movie("residual", np.full((5, 5, 3), 2.0))
+
+    panel.clear_candidate_movies()
+
+    assert panel._movies["after"] is None
+    assert panel._movies["residual"] is None
+    # "before" previews the current input, not a candidate -- untouched
+    assert panel._movies["before"] is not None
+
+
 def test_stage_panel_metrics_row_accepts_widgets():
     panel = StagePanel()
     assert panel.metrics_row.count() == 0

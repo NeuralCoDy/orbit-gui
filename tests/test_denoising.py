@@ -53,6 +53,39 @@ def test_denoise_wavelet_space_reduces_noise():
     assert denoised_error < noisy_error
 
 
+def test_denoise_wavelet_time_is_independent_of_row_block_size(monkeypatch):
+    # _denoise_wavelet_batch now processes rows (pixels) in blocks sized
+    # by _WAVELET_BLOCK_BYTES rather than handing pywt the whole movie
+    # at once (see that function's docstring) -- each row's wavelet
+    # decomposition is independent of every other row, so the result
+    # must be identical no matter how the rows are split into blocks.
+    movie, _clean = _noisy_step_movie(height=12, width=12, n_frames=64, seed=2)
+
+    monkeypatch.setattr(_denoising, "_WAVELET_BLOCK_BYTES", 1)  # one row per block
+    many_blocks = denoise_wavelet_time(movie, wavelet="sym4", level=3, method="bayes")
+
+    monkeypatch.setattr(_denoising, "_WAVELET_BLOCK_BYTES", 10**9)  # every row in one block
+    one_block = denoise_wavelet_time(movie, wavelet="sym4", level=3, method="bayes")
+
+    np.testing.assert_allclose(many_blocks, one_block)
+
+
+def test_denoise_wavelet_space_is_independent_of_frame_block_size(monkeypatch):
+    # Same reasoning as the temporal case above, but _denoise_wavelet_2d_batch
+    # blocks over frames instead of pixel rows.
+    rng = np.random.default_rng(3)
+    height, width, n_frames = 16, 16, 24
+    movie = rng.standard_normal((height, width, n_frames))
+
+    monkeypatch.setattr(_denoising, "_WAVELET_BLOCK_BYTES", 1)  # one frame per block
+    many_blocks = denoise_wavelet_space(movie, wavelet="sym4", level=2, method="bayes")
+
+    monkeypatch.setattr(_denoising, "_WAVELET_BLOCK_BYTES", 10**9)  # every frame in one block
+    one_block = denoise_wavelet_space(movie, wavelet="sym4", level=2, method="bayes")
+
+    np.testing.assert_allclose(many_blocks, one_block)
+
+
 def test_denoise_gaussian_temporal_only_reduces_noise_and_preserves_shape():
     movie, clean = _noisy_step_movie(n_frames=64)
     denoised = denoise_gaussian(movie, spatial_sigma=0.0, temporal_sigma=2.0)
@@ -199,3 +232,21 @@ def test_residual_autocorrelation_failures_flags_removed_signal():
 
     n_failed, n_total = residual_autocorrelation_failures(movie, over_denoised)
     assert n_failed == n_total == height * width
+
+
+def test_residual_autocorrelation_failures_accepts_a_precomputed_residual():
+    # DenoisingTab's own _run_and_assess already computes "before -
+    # after" once for display; passing that in as `residual` here must
+    # give the same answer as recomputing it internally -- the whole
+    # point of accepting it is to avoid holding two full-movie-sized
+    # copies of the same array at once (see this function's docstring).
+    rng = np.random.default_rng(2)
+    height, width, n_frames = 4, 4, 200
+    before = rng.standard_normal((height, width, n_frames))
+    after = before + 0.01 * rng.standard_normal((height, width, n_frames))
+
+    recomputed = residual_autocorrelation_failures(before, after)
+    precomputed = residual_autocorrelation_failures(
+        before, after, residual=before.astype(np.float64) - after.astype(np.float64)
+    )
+    assert recomputed == precomputed

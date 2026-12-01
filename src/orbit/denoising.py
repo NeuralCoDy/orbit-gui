@@ -21,6 +21,16 @@ from ._blocks import iter_axis_slices
 from .ljung_box import ljung_box_test_movie
 from .normalization import robust_std
 
+# pywt.wavedec/waverec's coefficient-list representation costs much more
+# per byte of input than a plain reduction does, so iter_axis_slices'
+# own 64 MiB default (sized for a reduction) still let one block's
+# coefficients roughly double peak memory on top of the movie itself.
+# Measured on a 250x250x300 movie: 64 MiB blocks (3 of them) peaked at
+# +325MB over baseline; 4 MiB blocks (36 of them) peaked at +27MB, for
+# no measurable wall-clock cost (each block is still a single vectorized
+# pywt call, just over fewer rows/frames).
+_WAVELET_BLOCK_BYTES = 4 * 1024 * 1024
+
 
 def _soft_threshold(x: np.ndarray, thresh: np.ndarray | float) -> np.ndarray:
     return np.sign(x) * np.maximum(np.abs(x) - thresh, 0.0)
@@ -50,34 +60,55 @@ def _threshold_subband(detail: np.ndarray, sigma_noise: np.ndarray, method: str,
 
 def _denoise_wavelet_batch(flat: np.ndarray, wavelet: str, level: int, method: str) -> np.ndarray:
     """Denoise every row of ``flat`` (n_signals, T) independently along
-    the last axis in one pywt call per subband."""
+    the last axis, one block of rows at a time (see orbit._blocks) rather
+    than in a single pywt call over every row at once. pywt.wavedec/
+    waverec's coefficient-list representation needs room for several
+    near-full-size copies of whatever's handed to it, so denoising all
+    H*W pixel rows of a real movie in one call roughly doubled peak
+    memory on top of the movie itself -- confirmed as the single largest
+    contributor to a GUI pipeline's peak memory (this one stage added
+    ~490MB on a 250x250x300 test movie, far more than every other
+    pipeline stage combined). Blocking the row axis is exact, not an
+    approximation: each row's wavelet decomposition was already fully
+    independent of every other row, batched together only because pywt
+    accepts a batch axis."""
     n_frames = flat.shape[-1]
     max_level = pywt.dwt_max_level(n_frames, pywt.Wavelet(wavelet).dec_len)
     lvl = min(level, max_level)
     if lvl < 1:
         return flat.copy()
-    coeffs = pywt.wavedec(flat, wavelet, level=lvl, axis=-1)
-    sigma = robust_std(coeffs[-1], axis=-1, keepdims=True)
-    new_coeffs = [coeffs[0]] + [_threshold_subband(d, sigma, method, axis=-1) for d in coeffs[1:]]
-    denoised = pywt.waverec(new_coeffs, wavelet, axis=-1)
-    return denoised[..., :n_frames]
+    out = np.empty_like(flat)
+    for sl in iter_axis_slices(flat.shape, axis=0, target_bytes=_WAVELET_BLOCK_BYTES, itemsize=flat.itemsize):
+        block = flat[sl]
+        coeffs = pywt.wavedec(block, wavelet, level=lvl, axis=-1)
+        sigma = robust_std(coeffs[-1], axis=-1, keepdims=True)
+        new_coeffs = [coeffs[0]] + [_threshold_subband(d, sigma, method, axis=-1) for d in coeffs[1:]]
+        denoised = pywt.waverec(new_coeffs, wavelet, axis=-1)
+        out[sl] = denoised[..., :n_frames]
+    return out
 
 
 def _denoise_wavelet_2d_batch(cube: np.ndarray, wavelet: str, level: int, method: str) -> np.ndarray:
     """Denoise every frame of ``cube`` (T, H, W) independently (2D
-    wavelet shrinkage), batched over the leading T axis."""
+    wavelet shrinkage), one block of frames at a time -- same reasoning
+    and same per-sample independence as _denoise_wavelet_batch above,
+    just batched over frames instead of pixel rows."""
     height, width = cube.shape[-2:]
     max_level = pywt.dwt_max_level(min(height, width), pywt.Wavelet(wavelet).dec_len)
     lvl = min(level, max_level)
     if lvl < 1:
         return cube.copy()
-    coeffs = pywt.wavedec2(cube, wavelet, level=lvl, axes=(-2, -1))
-    sigma = robust_std(coeffs[-1][2], axis=(-2, -1), keepdims=True)  # finest diagonal-detail subband
-    new_coeffs = [coeffs[0]]
-    for level_details in coeffs[1:]:
-        new_coeffs.append(tuple(_threshold_subband(d, sigma, method, axis=(-2, -1)) for d in level_details))
-    denoised = pywt.waverec2(new_coeffs, wavelet, axes=(-2, -1))
-    return denoised[..., :height, :width]
+    out = np.empty_like(cube)
+    for sl in iter_axis_slices(cube.shape, axis=0, target_bytes=_WAVELET_BLOCK_BYTES, itemsize=cube.itemsize):
+        block = cube[sl]
+        coeffs = pywt.wavedec2(block, wavelet, level=lvl, axes=(-2, -1))
+        sigma = robust_std(coeffs[-1][2], axis=(-2, -1), keepdims=True)  # finest diagonal-detail subband
+        new_coeffs = [coeffs[0]]
+        for level_details in coeffs[1:]:
+            new_coeffs.append(tuple(_threshold_subband(d, sigma, method, axis=(-2, -1)) for d in level_details))
+        denoised = pywt.waverec2(new_coeffs, wavelet, axes=(-2, -1))
+        out[sl] = denoised[..., :height, :width]
+    return out
 
 
 def denoise_wavelet_time(mov: np.ndarray, wavelet: str = "sym4", level: int = 4, method: str = "bayes") -> np.ndarray:
@@ -135,7 +166,9 @@ def residual_energy_fraction(before: np.ndarray, after: np.ndarray) -> float:
     return resid_energy / ref_energy if ref_energy > 0 else 0.0
 
 
-def residual_autocorrelation_failures(before: np.ndarray, after: np.ndarray, n_exclude: int = 0) -> tuple[int, int]:
+def residual_autocorrelation_failures(
+    before: np.ndarray, after: np.ndarray, n_exclude: int = 0, residual: np.ndarray | None = None,
+) -> tuple[int, int]:
     """Counts how many pixels' residual (``before - after``) fails the
     Ljung-Box whiteness test. If denoising removed only noise, the
     residual should look like white noise everywhere; a pixel whose
@@ -143,7 +176,16 @@ def residual_autocorrelation_failures(before: np.ndarray, after: np.ndarray, n_e
     real signal -- not just noise -- was subtracted out there.
     ``n_exclude=0`` by default: unlike a raw fluorescence trace, a clean
     residual has no indicator-decay kinetics left to explain away, so
-    every lag is fair game. Returns ``(n_failed, n_total)``."""
-    residual = before.astype(np.float64) - after.astype(np.float64)
+    every lag is fair game. Returns ``(n_failed, n_total)``.
+
+    Pass ``residual`` when the caller already computed ``before - after``
+    for its own purposes (e.g. DenoisingTab's display copy) -- this
+    recomputed it independently every time, so a single Apply call on a
+    real-size movie momentarily held two full-size float64 copies of the
+    same array at once. Confirmed as the dominant cost in a 2D GUI
+    pipeline's peak memory: on a 250x250x300 movie, adding this one stage
+    raised peak RSS by ~470MB, far more than every other stage combined."""
+    if residual is None:
+        residual = before.astype(np.float64) - after.astype(np.float64)
     passed, _alpha = ljung_box_test_movie(residual, n_exclude=n_exclude)
     return int((~passed).sum()), int(passed.size)

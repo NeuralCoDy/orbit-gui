@@ -202,8 +202,11 @@ class StageTab(QWidget):
         ``self._input_movie`` (already cleared by _finish_commit on a
         successful commit, but also needed here for an ABANDONED
         candidate -- Applied but never Committed before some OTHER tab's
-        commit made it moot) and the panel's "after" movie (kept alive so
-        its own Play Movie button stays usable right after Apply/Commit,
+        commit made it moot) and the panel's own candidate movies: the
+        "after" movie plus any extra slot a stage registered via
+        add_extra_movie_button (e.g. Denoising's residual -- see
+        StagePanel.clear_candidate_movies). All of these are kept alive
+        so their Play Movie buttons stay usable right after Apply/Commit,
         only released once the pipeline has genuinely moved past this tab
         -- i.e. exactly when on_data_loaded fires due to a DIFFERENT
         tab's commit, since data_changed only wires to every OTHER tab's
@@ -222,10 +225,8 @@ class StageTab(QWidget):
         single-trace-plot panel -- see _build_panel), so this is guarded
         rather than assuming every subclass's panel is a StagePanel."""
         self._input_movie = None
-        if hasattr(self.panel, "set_after_movie"):
-            self.panel.set_after_movie(None)
-        if hasattr(self.panel, "set_after_volume"):
-            self.panel.set_after_volume(None)
+        if hasattr(self.panel, "clear_candidate_movies"):
+            self.panel.clear_candidate_movies()
 
     def _show_before_preview_volumetric(self, movie: np.ndarray) -> None:
         """Volumetric counterpart of _show_before_preview -- shows the

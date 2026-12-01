@@ -143,7 +143,9 @@ def _run_and_assess(movie: np.ndarray, algorithm: str, **kwargs) -> dict:
     denoised = _DENOISE_FUNCS[algorithm](movie, **kwargs)
     residual = movie.astype(np.float64) - denoised.astype(np.float64)
     n_exclude = min(_ljung_box_n_exclude(algorithm, kwargs), default_max_lag(movie.shape[-1]) - 1)
-    ljung_box_failed, ljung_box_total = residual_autocorrelation_failures(movie, denoised, n_exclude=n_exclude)
+    ljung_box_failed, ljung_box_total = residual_autocorrelation_failures(
+        movie, denoised, n_exclude=n_exclude, residual=residual
+    )
     return {
         "denoised": denoised,
         "residual": residual,
