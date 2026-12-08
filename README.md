@@ -89,6 +89,10 @@ project memory for the full roadmap.
   unchanged. Gaussian and median denoising now peak at about 3.3 movie-sized
   float64 arrays instead of 4; the wavelet methods' peak comes from the wavelet
   transform itself and is unchanged.
+- Tests: the GUI-pipeline memory test now compares the memory a 1-stage and a
+  5-stage pipeline still hold once they finish, not their peaks. The peaks come
+  from different stages (motion correction and denoising), so the test failed
+  without any leak once motion correction moved to float32.
 
 ### 0.1.3
 

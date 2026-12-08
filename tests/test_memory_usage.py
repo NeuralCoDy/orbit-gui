@@ -31,6 +31,10 @@ measured when these were written -- since the point isn't to pin memory
 usage exactly (that varies by machine/BLAS backend/allocator), it's to
 catch a real regression, e.g. an accidentally-reintroduced extra
 full-(H, W, T) copy roughly doubling peak use.
+
+The GUI-pipeline test is the exception: it compares the memory a
+pipeline still holds once it has finished (reported by the worker, via
+tracemalloc), not peak RSS -- see its own comment.
 """
 
 from __future__ import annotations
@@ -140,6 +144,24 @@ def _peak_rss_mb(
             stderr = stderr_file.read().decode(errors="replace")
             pytest.fail(_worker_failure_message(args, returncode, stderr), pytrace=False)
     return peak_kb / 1e3
+
+
+def _retained_mb(
+    stage: str, height: int, width: int, n_frames: int, dtype: str, timeout: float = 120.0,
+    n_stages: int | None = None,
+) -> float:
+    """The memory the worker still holds once ``stage`` has finished, in
+    MB -- its ``retained_bytes=`` line, which only "gui_pipeline" prints."""
+    args = [sys.executable, str(_WORKER), stage, str(height), str(width), str(n_frames), dtype]
+    if n_stages is not None:
+        args.append(str(n_stages))
+    proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    if proc.returncode != 0:
+        pytest.fail(_worker_failure_message(args, proc.returncode, proc.stderr), pytrace=False)
+    for line in proc.stdout.splitlines():
+        if line.startswith("retained_bytes="):
+            return int(line.split("=", 1)[1]) / 1e6
+    pytest.fail(f"memory worker printed no retained_bytes= line: {' '.join(args)}", pytrace=False)
 
 
 def test_rigid_motion_correction_peak_memory_is_bounded():
@@ -255,28 +277,38 @@ def test_patch_graft_source_extraction_peak_memory_is_bounded():
     assert peak_mb < 1700, f"patch-based GraFT peak RSS {peak_mb:.0f}MB exceeds bound"
 
 
-def test_gui_pipeline_peak_memory_does_not_scale_with_pipeline_depth():
+def test_gui_pipeline_retained_memory_does_not_scale_with_pipeline_depth():
     # Regression test for StageTab/FunctionWorker holding full-size
     # movie references forever once Apply had been clicked on a tab even
     # once (self._input_movie, the panel's "after" movie, FunctionWorker's
     # own .args/.kwargs -- see their docstrings). A single committed
-    # stage's own baseline (widget construction, one active movie, ...)
-    # is expected to cost something; what must NOT happen is that cost
-    # multiplying by pipeline depth. Compares a 1-stage vs a 5-stage
-    # pipeline (Motion Correction -> Mask -> Denoising -> Normalization ->
-    # Detrending, see _memory_worker._run_gui_pipeline) on the SAME movie
-    # size, same style as the memmap frame-count scaling test above.
+    # stage's own baseline (one active movie, ...) is expected to cost
+    # something; what must NOT happen is that cost multiplying by pipeline
+    # depth. Compares what a 1-stage and a 5-stage pipeline (Motion
+    # Correction -> Mask -> Denoising -> Normalization -> Detrending, see
+    # _memory_worker._run_gui_pipeline) still hold once their last commit
+    # has settled, on the SAME movie size. Both runs build all five tabs,
+    # so widget overhead cancels out.
     #
-    # Calibrated against a real before/after measurement at this exact
-    # movie size: the delta was ~443MB pre-fix (~110MB/stage) vs ~169MB
-    # post-fix (~42MB/stage) for these same 4 extra stages -- 300MB
-    # cleanly separates the two while leaving real headroom for
-    # legitimate per-tab overhead (each stage's own widgets, params
-    # dialog, ...) that isn't itself a bug.
-    one_stage = _peak_rss_mb("gui_pipeline", 250, 250, 300, "float32", timeout=60.0, n_stages=1)
-    five_stages = _peak_rss_mb("gui_pipeline", 250, 250, 300, "float32", timeout=60.0, n_stages=5)
+    # This used to compare the two runs' *peak* RSS, but those peaks come
+    # from different stages: the 1-stage run peaks inside motion
+    # correction, the 5-stage run inside denoising, which briefly holds
+    # several movie-sized arrays. Registering motion correction in float32
+    # (6ae363d) lowered the first peak and pushed the gap past the old
+    # 300MB bound with no leak involved. Retained memory measures the
+    # references themselves, and doesn't vary with machine, BLAS or
+    # allocator.
+    #
+    # Measured at this size: 242MB retained after 1 stage, 470MB after 5,
+    # a 1.5-movie gap -- the Denoising panel keeps its float64 residual for
+    # playback, and the final movie is float64 where motion correction's
+    # output is float32. Keeping every stage's input alive, as the old bug
+    # did, gives a 4.5-movie gap. 2.5 movies separates the two.
+    movie_mb = 250 * 250 * 300 * 8 / 1e6  # the worker loads the movie as float64
+    one_stage = _retained_mb("gui_pipeline", 250, 250, 300, "float32", n_stages=1)
+    five_stages = _retained_mb("gui_pipeline", 250, 250, 300, "float32", n_stages=5)
     delta = five_stages - one_stage
-    assert delta < 300, (
-        f"peak RSS grew {delta:.0f}MB from 1 to 5 committed pipeline stages "
-        f"({one_stage:.0f}MB -> {five_stages:.0f}MB) -- expected roughly flat, not growing with pipeline depth"
+    assert delta < 2.5 * movie_mb, (
+        f"retained memory grew {delta:.0f}MB ({delta / movie_mb:.1f} movies) from 1 to 5 committed pipeline "
+        f"stages ({one_stage:.0f}MB -> {five_stages:.0f}MB) -- expected about 1.5 movies, not one per stage"
     )
