@@ -17,8 +17,15 @@ source identification, demixing, ...), not bolted on at the end.
 
 ## Install
 
+Works on Python 3.10-3.13; 3.13 is recommended. Prebuilt wheels cover Linux
+x86_64 (glibc 2.28+), macOS 14+ and Windows. Python 3.14 doesn't install yet:
+the pygraft-gui dependency caps PySide6 below 6.10, and PySide6 supports Python
+3.14 only from 6.10.1.
+
 ```bash
-pip install orbit-gui[gui]
+conda create -n orbit python=3.13
+conda activate orbit
+pip install "orbit-gui[gui]"
 ```
 
 or, for a development checkout:
@@ -93,6 +100,8 @@ project memory for the full roadmap.
   5-stage pipeline still hold once they finish, not their peaks. The peaks come
   from different stages (motion correction and denoising), so the test failed
   without any leak once motion correction moved to float32.
+- README: list the supported Python versions (3.10-3.13, 3.13 recommended) and
+  why 3.14 doesn't install yet.
 
 ### 0.1.3
 
