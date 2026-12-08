@@ -79,6 +79,12 @@ project memory for the full roadmap.
 
 ## Changelog
 
+### Unreleased
+
+- Tests: the sdist now includes `tests/_memory_worker.py`, the helper every memory
+  test runs. Without it they all failed with exit status 2. A memory test whose
+  worker crashes now shows the worker's stderr, not just its exit status.
+
 ### 0.1.3
 
 - Source Extraction: the trace plot now redraws when a click replaces the ROI

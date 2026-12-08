@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -90,6 +91,17 @@ def _vm_hwm_kb(pid: int) -> int:
     return 0
 
 
+def _worker_failure_message(args: list[str], returncode: int, stderr: str, n_lines: int = 30) -> str:
+    """The command, exit status and last ``n_lines`` of stderr of a worker
+    run that failed -- e.g. a missing _memory_worker.py ("can't open file",
+    status 2) or a traceback from inside the stage itself."""
+    tail = "\n".join(stderr.rstrip().splitlines()[-n_lines:]) or "(no stderr output)"
+    return (
+        f"memory worker exited with status {returncode}: {' '.join(args)}\n"
+        f"--- worker stderr (last {n_lines} lines) ---\n{tail}"
+    )
+
+
 def _peak_rss_mb(
     stage: str, height: int, width: int, n_frames: int, dtype: str, timeout: float = 90.0,
     n_stages: int | None = None, depth: int | None = None,
@@ -98,30 +110,35 @@ def _peak_rss_mb(
     trailing = n_stages if n_stages is not None else depth  # gui_pipeline: stage count; motion_rigid_3d: depth D
     if trailing is not None:
         args.append(str(trailing))
-    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    # Tracks the peak *sum* of VmHWM across the worker process and every
-    # live descendant at each poll -- a single process's own VmHWM
-    # doesn't capture concurrently-running sibling worker processes
-    # (e.g. patch-based CNMF's ProcessPoolExecutor workers), and summing
-    # only what's alive at each snapshot (rather than summing every
-    # descendant's VmHWM ever seen, even after some have already exited
-    # and been replaced) approximates concurrent peak rather than
-    # overcounting a long sequence of small, non-overlapping workers.
-    peak_kb = 0
-    deadline = time.monotonic() + timeout
-    try:
-        while proc.poll() is None:
-            if time.monotonic() > deadline:
-                proc.kill()
-                raise subprocess.TimeoutExpired(str(_WORKER), timeout)
-            pids = [proc.pid, *_live_descendant_pids(proc.pid)]
-            total_kb = sum(_vm_hwm_kb(p) for p in pids)
-            peak_kb = max(peak_kb, total_kb)
-            time.sleep(0.02)
-    finally:
-        returncode = proc.wait()
-    if returncode != 0:
-        raise subprocess.CalledProcessError(returncode, proc.args)
+    # stderr goes to a file, not a pipe: the loop below polls without ever
+    # reading, so a worker writing a lot to a pipe could fill it and block.
+    with tempfile.TemporaryFile() as stderr_file:
+        proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=stderr_file)
+        # Tracks the peak *sum* of VmHWM across the worker process and every
+        # live descendant at each poll -- a single process's own VmHWM
+        # doesn't capture concurrently-running sibling worker processes
+        # (e.g. patch-based CNMF's ProcessPoolExecutor workers), and summing
+        # only what's alive at each snapshot (rather than summing every
+        # descendant's VmHWM ever seen, even after some have already exited
+        # and been replaced) approximates concurrent peak rather than
+        # overcounting a long sequence of small, non-overlapping workers.
+        peak_kb = 0
+        deadline = time.monotonic() + timeout
+        try:
+            while proc.poll() is None:
+                if time.monotonic() > deadline:
+                    proc.kill()
+                    raise subprocess.TimeoutExpired(str(_WORKER), timeout)
+                pids = [proc.pid, *_live_descendant_pids(proc.pid)]
+                total_kb = sum(_vm_hwm_kb(p) for p in pids)
+                peak_kb = max(peak_kb, total_kb)
+                time.sleep(0.02)
+        finally:
+            returncode = proc.wait()
+        if returncode != 0:
+            stderr_file.seek(0)
+            stderr = stderr_file.read().decode(errors="replace")
+            pytest.fail(_worker_failure_message(args, returncode, stderr), pytrace=False)
     return peak_kb / 1e3
 
 

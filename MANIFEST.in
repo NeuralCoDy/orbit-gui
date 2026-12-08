@@ -1,2 +1,3 @@
 include src/orbit/_native/orbit_native.cpp
 include src/orbitapp/img/orbitlogoclean.png
+include tests/_memory_worker.py
