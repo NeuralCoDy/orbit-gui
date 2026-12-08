@@ -138,14 +138,42 @@ def _ljung_box_n_exclude(algorithm: str, kwargs: dict) -> int:
     return 0
 
 
+# "Play Residual Movie" keeps its array alive for as long as this
+# candidate is live (see StageTab._clear_stale_candidate), so on a very
+# long recording it would otherwise scale with the whole movie just for
+# a preview. Capped at this many frames instead -- below it, nothing
+# changes; a typical movie is shown in full.
+_RESIDUAL_PREVIEW_MAX_FRAMES = 5000
+
+
+def _residual_preview_slice(n_frames: int) -> slice:
+    """The frame range "Play Residual Movie" actually shows -- the full
+    range below _RESIDUAL_PREVIEW_MAX_FRAMES, the first
+    _RESIDUAL_PREVIEW_MAX_FRAMES frames above it."""
+    return slice(0, min(n_frames, _RESIDUAL_PREVIEW_MAX_FRAMES))
+
+
 def _run_and_assess(movie: np.ndarray, algorithm: str, **kwargs) -> dict:
     """Runs off the GUI thread."""
     denoised = _DENOISE_FUNCS[algorithm](movie, **kwargs)
-    residual = movie.astype(np.float64) - denoised.astype(np.float64)
-    n_exclude = min(_ljung_box_n_exclude(algorithm, kwargs), default_max_lag(movie.shape[-1]) - 1)
-    ljung_box_failed, ljung_box_total = residual_autocorrelation_failures(
-        movie, denoised, n_exclude=n_exclude, residual=residual
-    )
+    n_frames = movie.shape[-1]
+    n_exclude = min(_ljung_box_n_exclude(algorithm, kwargs), default_max_lag(n_frames) - 1)
+
+    preview = _residual_preview_slice(n_frames)
+    residual = movie[..., preview].astype(np.float64) - denoised[..., preview].astype(np.float64)
+    if preview.stop == n_frames:
+        # The preview already covers every frame -- reuse it for the
+        # whiteness test too instead of having that function build its
+        # own copy of the exact same array (see its docstring).
+        ljung_box_failed, ljung_box_total = residual_autocorrelation_failures(
+            movie, denoised, n_exclude=n_exclude, residual=residual
+        )
+    else:
+        # The preview is a truncated subset, but the whiteness test
+        # still covers the FULL movie -- built block-at-a-time (see that
+        # function's docstring) so the preview's cap doesn't also shrink
+        # the test's own statistical scope.
+        ljung_box_failed, ljung_box_total = residual_autocorrelation_failures(movie, denoised, n_exclude=n_exclude)
     return {
         "denoised": denoised,
         "residual": residual,
@@ -189,10 +217,11 @@ def _run_and_assess_3d(movie: np.ndarray, algorithm: str, **kwargs) -> dict:
     ljung_box_failed, ljung_box_total = residual_autocorrelation_failures(
         projected_before, projected_after, n_exclude=n_exclude
     )
+    preview = _residual_preview_slice(movie.shape[0])
     return {
         "denoised": projected_after,  # (L, W, T) -- for display/metrics only
         "denoised_3d": denoised,  # (T, L, W, D) -- the real array, for Commit
-        "residual": _depth_projected_residual_3d(movie, denoised),
+        "residual": _depth_projected_residual_3d(movie[preview], denoised[preview]),
         "residual_energy_fraction": residual_energy_fraction(movie, denoised),
         "corr_before": float(local_correlation_projection(projected_before).mean()),
         "corr_after": float(local_correlation_projection(projected_after).mean()),

@@ -179,13 +179,31 @@ def residual_autocorrelation_failures(
     every lag is fair game. Returns ``(n_failed, n_total)``.
 
     Pass ``residual`` when the caller already computed ``before - after``
-    for its own purposes (e.g. DenoisingTab's display copy) -- this
-    recomputed it independently every time, so a single Apply call on a
-    real-size movie momentarily held two full-size float64 copies of the
-    same array at once. Confirmed as the dominant cost in a 2D GUI
+    for its own purposes (e.g. DenoisingTab's 2D display copy) -- this
+    used to recompute it independently every time, so a single Apply call
+    on a real-size movie momentarily held two full-size float64 copies of
+    the same array at once. Confirmed as the dominant cost in a 2D GUI
     pipeline's peak memory: on a 250x250x300 movie, adding this one stage
-    raised peak RSS by ~470MB, far more than every other stage combined."""
-    if residual is None:
-        residual = before.astype(np.float64) - after.astype(np.float64)
-    passed, _alpha = ljung_box_test_movie(residual, n_exclude=n_exclude)
-    return int((~passed).sum()), int(passed.size)
+    raised peak RSS by ~470MB, far more than every other stage combined.
+
+    When ``residual`` is NOT given, it's built and tested one row-block
+    (see orbit._blocks) at a time rather than as a single whole-movie
+    float64 array: every pixel's Ljung-Box statistic only needs that
+    pixel's own (T,) trace (ljung_box_test_movie's per-row independence --
+    same reasoning as the wavelet batch functions above), so blocking is
+    exact, not an approximation. This is the path the 3D volumetric
+    assessment uses (its depth-projected display residual is a different,
+    already-blocked array -- see _depth_projected_residual_3d -- so
+    nothing else needs this function's own residual kept around)."""
+    if residual is not None:
+        passed, _alpha = ljung_box_test_movie(residual, n_exclude=n_exclude)
+        return int((~passed).sum()), int(passed.size)
+
+    n_failed = 0
+    n_total = 0
+    for s in iter_axis_slices(before.shape, axis=0):
+        block_residual = before[s].astype(np.float64) - after[s].astype(np.float64)
+        passed, _alpha = ljung_box_test_movie(block_residual, n_exclude=n_exclude)
+        n_failed += int((~passed).sum())
+        n_total += int(passed.size)
+    return n_failed, n_total

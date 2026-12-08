@@ -234,6 +234,29 @@ def test_residual_autocorrelation_failures_flags_removed_signal():
     assert n_failed == n_total == height * width
 
 
+def test_residual_autocorrelation_failures_is_block_size_independent(monkeypatch):
+    # When no `residual` is passed in, the function now builds and tests
+    # it one row-block at a time (see its docstring) instead of as a
+    # single whole-movie array -- each pixel's test is independent of
+    # every other pixel's, so the failure count must not depend on how
+    # the rows are split into blocks.
+    rng = np.random.default_rng(4)
+    height, width, n_frames = 10, 6, 200
+    before = rng.standard_normal((height, width, n_frames))
+    after = before + 0.01 * rng.standard_normal((height, width, n_frames))
+
+    whole = residual_autocorrelation_failures(before, after)
+
+    def _rows_of_3(shape, axis, **_):
+        for start in range(0, shape[axis], 3):
+            yield slice(start, min(start + 3, shape[axis]))
+
+    monkeypatch.setattr(_denoising, "iter_axis_slices", _rows_of_3)
+    chunked = residual_autocorrelation_failures(before, after)
+
+    assert chunked == whole
+
+
 def test_residual_autocorrelation_failures_accepts_a_precomputed_residual():
     # DenoisingTab's own _run_and_assess already computes "before -
     # after" once for display; passing that in as `residual` here must

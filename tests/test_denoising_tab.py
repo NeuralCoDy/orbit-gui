@@ -261,6 +261,68 @@ def test_residual_movie_is_playable_after_apply():
     assert tab.panel._players["residual"].windowTitle() == "Movie Player - Play Residual Movie"
 
 
+def test_residual_preview_covers_whole_movie_when_under_the_cap():
+    # Well under the real 5000-frame cap -- the preview should still be
+    # the entire movie, unchanged from before this cap existed.
+    from orbitapp.tabs import denoising_tab
+
+    rng = np.random.default_rng(5)
+    movie = rng.standard_normal((4, 4, 50)).astype(np.float32)
+
+    result = denoising_tab._run_and_assess(movie, "gaussian", spatial_sigma=1.0, temporal_sigma=0.0)
+
+    assert result["residual"].shape == movie.shape
+
+
+def test_residual_preview_caps_at_max_frames_for_long_movies(monkeypatch):
+    from orbitapp.tabs import denoising_tab
+
+    monkeypatch.setattr(denoising_tab, "_RESIDUAL_PREVIEW_MAX_FRAMES", 20)
+    rng = np.random.default_rng(5)
+    movie = rng.standard_normal((4, 4, 50)).astype(np.float32)
+
+    result = denoising_tab._run_and_assess(movie, "gaussian", spatial_sigma=1.0, temporal_sigma=0.0)
+
+    assert result["residual"].shape == (4, 4, 20)
+    np.testing.assert_allclose(
+        result["residual"],
+        movie[..., :20].astype(np.float64) - result["denoised"][..., :20].astype(np.float64),
+    )
+
+
+def test_ljung_box_result_is_unaffected_by_the_residual_preview_cap(monkeypatch):
+    # Truncating the PREVIEW movie must not also shrink the whiteness
+    # test's own statistical scope -- it should see the same failure
+    # count whether or not the preview happens to be capped.
+    from orbitapp.tabs import denoising_tab
+
+    rng = np.random.default_rng(6)
+    movie = rng.standard_normal((4, 4, 50)).astype(np.float32)
+
+    monkeypatch.setattr(denoising_tab, "_RESIDUAL_PREVIEW_MAX_FRAMES", 50)
+    full = denoising_tab._run_and_assess(movie, "gaussian", spatial_sigma=1.0, temporal_sigma=0.0)
+
+    monkeypatch.setattr(denoising_tab, "_RESIDUAL_PREVIEW_MAX_FRAMES", 20)
+    capped = denoising_tab._run_and_assess(movie, "gaussian", spatial_sigma=1.0, temporal_sigma=0.0)
+
+    assert capped["ljung_box_failed"] == full["ljung_box_failed"]
+    assert capped["ljung_box_total"] == full["ljung_box_total"]
+    assert capped["residual"].shape == (4, 4, 20)
+    assert full["residual"].shape == (4, 4, 50)
+
+
+def test_3d_residual_preview_caps_at_max_frames_for_long_movies(monkeypatch):
+    from orbitapp.tabs import denoising_tab
+
+    monkeypatch.setattr(denoising_tab, "_RESIDUAL_PREVIEW_MAX_FRAMES", 6)
+    rng = np.random.default_rng(7)
+    movie = (rng.standard_normal((20, 5, 6, 4)) * 200 + 500).astype(np.float32)  # (T, L, W, D)
+
+    result = denoising_tab._run_and_assess_3d(movie, "gaussian", spatial_sigma=1.0, temporal_sigma=0.0)
+
+    assert result["residual"].shape == (5, 6, 6)  # (L, W, capped T)
+
+
 def test_depth_projected_residual_3d_matches_whole_volume_projection_regardless_of_block_size(monkeypatch):
     # The volumetric residual is streamed a frame-block at a time to keep
     # peak memory bounded (see orbit._blocks); it must still equal
