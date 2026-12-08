@@ -17,8 +17,15 @@ source identification, demixing, ...), not bolted on at the end.
 
 ## Install
 
+Works on Python 3.10-3.13; 3.13 is recommended. Prebuilt wheels cover Linux
+x86_64 (glibc 2.28+), macOS 14+ and Windows. Python 3.14 doesn't install yet:
+the pygraft-gui dependency caps PySide6 below 6.10, and PySide6 supports Python
+3.14 only from 6.10.1.
+
 ```bash
-pip install orbit-gui[gui]
+conda create -n orbit python=3.13
+conda activate orbit
+pip install "orbit-gui[gui]"
 ```
 
 or, for a development checkout:
@@ -78,6 +85,30 @@ Later phases add source identification and demixing/contamination assessment -- 
 project memory for the full roadmap.
 
 ## Changelog
+
+### Unreleased
+
+- Tests: the sdist now includes `tests/_memory_worker.py`, the helper every memory
+  test runs. Without it they all failed with exit status 2. A memory test whose
+  worker crashes now shows the worker's stderr, not just its exit status.
+- Denoising: the residual (for playback and for the Ljung-Box check) is computed
+  without first copying the movie and the denoised movie to float64. Values are
+  unchanged. Gaussian and median denoising now peak at about 3.3 movie-sized
+  float64 arrays instead of 4; the wavelet methods' peak comes from the wavelet
+  transform itself and is unchanged.
+- Tests: the GUI-pipeline memory test now compares the memory a 1-stage and a
+  5-stage pipeline still hold once they finish, not their peaks. The peaks come
+  from different stages (motion correction and denoising), so the test failed
+  without any leak once motion correction moved to float32.
+- README: list the supported Python versions (3.10-3.13, 3.13 recommended) and
+  why 3.14 doesn't install yet.
+- Normalization: Apply works on one float64 copy of the movie instead of several.
+  With per-pixel baselines (the default) it now peaks at about 3 times the size
+  of a float32 movie instead of 8.25 times: about 19 GiB instead of about 49 GiB
+  for a 6 GiB movie, which could get the app killed for running out of memory.
+  The normalized values are unchanged. The tab's before/after mean and std are
+  now summed in float64, so a float32 movie's "before" numbers can change in the
+  8th significant digit.
 
 ### 0.1.3
 

@@ -2,7 +2,9 @@
 prints its peak RSS in KB (Linux/macOS ru_maxrss) -- invoked via
 subprocess from test_memory_usage.py so each measurement starts from a
 clean process, not contaminated by whatever else has run earlier in the
-same pytest session.
+same pytest session. "gui_pipeline" first prints a
+``retained_bytes=<n>`` line: the memory the pipeline still holds once it
+has finished (see _run_gui_pipeline).
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ def _make_volume(n_frames: int, length: int, width: int, depth: int, dtype: str)
     return _random((n_frames, length, width, depth), dtype)
 
 
-def _run(stage: str, height: int, width: int, n_frames: int, dtype: str, n_stages: int = 5) -> None:
+def _run(stage: str, height: int, width: int, n_frames: int, dtype: str, n_stages: int = 5) -> int | None:
     if stage == "motion_rigid_3d":
         # Whole-volume 3D rigid registration on a (T, L, W, D) movie --
         # like "motion_rigid" but for volumetric data, which OOM-crashed
@@ -122,7 +124,7 @@ def _run(stage: str, height: int, width: int, n_frames: int, dtype: str, n_stage
             movie.astype(np.float64), patch_size=(80, 80), overlap=(20, 20), n_dict_per_patch=6,
         )
     elif stage == "gui_pipeline":
-        _run_gui_pipeline(movie, n_stages)
+        return _run_gui_pipeline(movie, n_stages)
     elif stage == "patchwarp":
         from orbit.patchwarp import patchwarp_motion_correct
 
@@ -131,7 +133,7 @@ def _run(stage: str, height: int, width: int, n_frames: int, dtype: str, n_stage
         raise ValueError(f"unknown stage: {stage!r}")
 
 
-def _run_gui_pipeline(movie: np.ndarray, n_stages: int) -> None:
+def _run_gui_pipeline(movie: np.ndarray, n_stages: int) -> int:
     """Drives ``n_stages`` real StageTab commits in sequence (Motion
     Correction -> Mask -> Denoising -> Normalization -> Detrending) --
     the GUI layer's own equivalent of the raw-algorithm stages above,
@@ -146,11 +148,17 @@ def _run_gui_pipeline(movie: np.ndarray, n_stages: int) -> None:
     on it even once -- confirmed via a real 5-stage pipeline run on a
     real ~1GB dataset, ~9.4GB of that kind of waste alone, on top of
     another ~5GB held by finished-but-still-referenced FunctionWorker
-    instances. ``n_stages`` lets test_memory_usage.py compare a short vs
-    long pipeline's peak RSS (see its own scaling-style test) rather than
-    just pinning one absolute number, which is what actually catches
-    "grows with pipeline depth" regressions specifically."""
+    instances. Returns the bytes still traced (tracemalloc, which numpy
+    reports its array buffers to) after the last commit has settled and
+    ``gc.collect()`` has run, with ``state`` and every tab still alive --
+    so whatever they keep a reference to counts. ``n_stages`` lets
+    test_memory_usage.py compare a short vs long pipeline's retained
+    memory (see its own scaling-style test) rather than just pinning one
+    absolute number, which is what actually catches "grows with pipeline
+    depth" regressions specifically."""
+    import gc
     import os
+    import tracemalloc
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
@@ -175,6 +183,8 @@ def _run_gui_pipeline(movie: np.ndarray, n_stages: int) -> None:
         for _ in range(50):
             QApplication.processEvents()
 
+    # Traced from here on: the imports and QApplication above stay out of it.
+    tracemalloc.start()
     state = AppState()
     state.load("movie.npy", movie.astype(np.float64))
     all_tabs = [
@@ -195,6 +205,11 @@ def _run_gui_pipeline(movie: np.ndarray, n_stages: int) -> None:
         for other in tabs:
             other.on_data_loaded()
 
+    gc.collect()
+    retained = tracemalloc.get_traced_memory()[0]
+    tracemalloc.stop()
+    return retained
+
 
 if __name__ == "__main__":
     _stage, _h, _w, _t, _dtype = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
@@ -202,6 +217,8 @@ if __name__ == "__main__":
     # "gui_pipeline" (see _run_gui_pipeline), or the depth D for
     # "motion_rigid_3d" -- every other stage ignores it.
     _n_stages = int(sys.argv[6]) if len(sys.argv) > 6 else 5
-    _run(_stage, _h, _w, _t, _dtype, _n_stages)
+    _retained = _run(_stage, _h, _w, _t, _dtype, _n_stages)
+    if _retained is not None:
+        print(f"retained_bytes={_retained}")
     # ru_maxrss is KB on Linux, bytes on macOS -- this repo's CI/dev target is Linux.
     print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)

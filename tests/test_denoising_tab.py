@@ -261,6 +261,24 @@ def test_residual_movie_is_playable_after_apply():
     assert tab.panel._players["residual"].windowTitle() == "Movie Player - Play Residual Movie"
 
 
+@pytest.mark.parametrize("memmapped", [False, True])
+def test_run_and_assess_residual_is_exactly_the_float64_difference(tmp_path, memmapped):
+    # The residual is computed with np.subtract(..., dtype=np.float64)
+    # instead of from two full-size float64 copies -- the values must stay
+    # exactly what those copies gave, for in-memory and memmapped movies.
+    from orbitapp.tabs.denoising_tab import _run_and_assess
+
+    path, movie = _memmapped_movie(tmp_path)
+    if not memmapped:
+        movie = np.load(path)
+
+    result = _run_and_assess(movie, "gaussian", spatial_sigma=1.5, temporal_sigma=2.0)
+
+    expected = np.asarray(movie).astype(np.float64) - np.asarray(result["denoised"]).astype(np.float64)
+    assert result["residual"].dtype == np.float64
+    np.testing.assert_array_equal(result["residual"], expected)
+
+
 def test_depth_projected_residual_3d_matches_whole_volume_projection_regardless_of_block_size(monkeypatch):
     # The volumetric residual is streamed a frame-block at a time to keep
     # peak memory bounded (see orbit._blocks); it must still equal
