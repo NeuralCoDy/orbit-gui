@@ -144,6 +144,8 @@ def residual_autocorrelation_failures(before: np.ndarray, after: np.ndarray, n_e
     ``n_exclude=0`` by default: unlike a raw fluorescence trace, a clean
     residual has no indicator-decay kinetics left to explain away, so
     every lag is fair game. Returns ``(n_failed, n_total)``."""
-    residual = before.astype(np.float64) - after.astype(np.float64)
+    # Casts inside the subtraction rather than first copying both inputs to
+    # full-size float64 arrays -- same values, without the two temporaries.
+    residual = np.subtract(before, after, dtype=np.float64)
     passed, _alpha = ljung_box_test_movie(residual, n_exclude=n_exclude)
     return int((~passed).sum()), int(passed.size)

@@ -84,6 +84,11 @@ project memory for the full roadmap.
 - Tests: the sdist now includes `tests/_memory_worker.py`, the helper every memory
   test runs. Without it they all failed with exit status 2. A memory test whose
   worker crashes now shows the worker's stderr, not just its exit status.
+- Denoising: the residual (for playback and for the Ljung-Box check) is computed
+  without first copying the movie and the denoised movie to float64. Values are
+  unchanged. Gaussian and median denoising now peak at about 3.3 movie-sized
+  float64 arrays instead of 4; the wavelet methods' peak comes from the wavelet
+  transform itself and is unchanged.
 
 ### 0.1.3
 

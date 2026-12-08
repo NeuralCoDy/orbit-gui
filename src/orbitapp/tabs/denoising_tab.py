@@ -141,7 +141,9 @@ def _ljung_box_n_exclude(algorithm: str, kwargs: dict) -> int:
 def _run_and_assess(movie: np.ndarray, algorithm: str, **kwargs) -> dict:
     """Runs off the GUI thread."""
     denoised = _DENOISE_FUNCS[algorithm](movie, **kwargs)
-    residual = movie.astype(np.float64) - denoised.astype(np.float64)
+    # Casts inside the subtraction rather than first copying both inputs to
+    # full-size float64 arrays -- same values, without the two temporaries.
+    residual = np.subtract(movie, denoised, dtype=np.float64)
     n_exclude = min(_ljung_box_n_exclude(algorithm, kwargs), default_max_lag(movie.shape[-1]) - 1)
     ljung_box_failed, ljung_box_total = residual_autocorrelation_failures(movie, denoised, n_exclude=n_exclude)
     return {
