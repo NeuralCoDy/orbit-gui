@@ -6,9 +6,11 @@ temporal averaging are orbit.denoising's job instead).
 
 from __future__ import annotations
 
+from functools import partial
+
 import numpy as np
 
-from ._blocks import _chunked_reduce, chunked_median
+from ._blocks import _chunked_reduce, chunked_median, iter_axis_slices
 from .projections import _half_sample_mode_1d, mode_projection
 
 _MAD_CONST = 0.6741891400433162  # matches robustSTD.m's exact constant
@@ -27,14 +29,16 @@ def robust_std(x: np.ndarray, axis: int | tuple[int, ...] | None = None, keepdim
     """Median-absolute-deviation-based robust standard deviation.
 
     A single ``int`` axis (the per-pixel/per-voxel baseline case, on a
-    movie/volume that can be multi-GB) is chunked. ``axis=None`` or a
-    multi-axis tuple (orbit.denoising's per-subband
+    movie/volume that can be multi-GB) is chunked, and ``x`` is widened
+    to float64 one block at a time there, never as a whole. ``axis=None``
+    or a multi-axis tuple (orbit.denoising's per-subband
     ``robust_std(coeffs, axis=(-2, -1))``) fall back to the plain
     formula -- neither is ever movie-scale, and a multi-axis median
     can't be blocked one axis at a time anyway."""
-    x = np.asarray(x, dtype=float)
+    x = np.asarray(x)
     if isinstance(axis, int):
         return _chunked_reduce(x, axis, _block_mad, keepdims, np.float64) / _MAD_CONST
+    x = np.asarray(x, dtype=float)
     centered = x - np.median(x, axis=axis, keepdims=True)
     return np.median(np.abs(centered), axis=axis, keepdims=keepdims) / _MAD_CONST
 
@@ -53,21 +57,28 @@ def _mode_baseline(x: np.ndarray, axis: int | None = None, keepdims: bool = Fals
     return result[:, :, None] if keepdims else result
 
 
-_CENTER_BASELINES = {"median": chunked_median, "mean": np.mean, "min": np.min, "mode": _mode_baseline}
-_NORM_BASELINES = {"median": chunked_median, "mean": np.mean, "max": np.max, "robuststd": robust_std}
+# Per-pixel baselines see the movie in its own dtype (see
+# compute_baselines), so median and mean are asked for float64 results
+# here instead of inheriting a float32 movie's precision.
+_median64 = partial(chunked_median, out_dtype=np.float64)
+_mean64 = partial(np.mean, dtype=np.float64)
+_CENTER_BASELINES = {"median": _median64, "mean": _mean64, "min": np.min, "mode": _mode_baseline}
+_NORM_BASELINES = {"median": _median64, "mean": _mean64, "max": np.max, "robuststd": robust_std}
 
 
 def _center_baseline(movie: np.ndarray, baseline_name: str, pixel_wise: bool) -> np.ndarray:
     baseline_fn = _CENTER_BASELINES[baseline_name]
-    return baseline_fn(movie, axis=2, keepdims=True) if pixel_wise else baseline_fn(movie)
+    if pixel_wise:
+        return np.asarray(baseline_fn(movie, axis=2, keepdims=True), dtype=float)
+    return baseline_fn(np.asarray(movie, dtype=float))
 
 
 def _norm_baseline(movie: np.ndarray, baseline_name: str, pixel_wise: bool) -> np.ndarray:
     baseline_fn = _NORM_BASELINES[baseline_name]
     if pixel_wise:
-        baseline = baseline_fn(movie, axis=2, keepdims=True)
+        baseline = np.asarray(baseline_fn(movie, axis=2, keepdims=True), dtype=float)
         return np.where(baseline == 0, 1.0, baseline)
-    baseline = baseline_fn(movie)
+    baseline = baseline_fn(np.asarray(movie, dtype=float))
     return 1.0 if baseline == 0 else baseline
 
 
@@ -91,8 +102,14 @@ def compute_baselines(
     chunk of a memory-mapped movie's full-length Commit, since baseline
     statistics like ``median``/``mode``/``robuststd`` can't be computed
     exactly from streamed chunks without keeping every value anyway.
+
+    ``movie`` is never copied to float64 as a whole: per-pixel median
+    and robuststd widen one block at a time, mean accumulates in
+    float64, min/max are exact in any dtype, and mode works on float32.
+    Only a global (whole-movie scalar) baseline widens the movie, for
+    the length of that one reduction.
     """
-    movie = np.asarray(movie, dtype=float)
+    movie = np.asarray(movie)
     baselines: dict = {}
     if center:
         baselines["center"] = _center_baseline(movie, center_baseline, pixel_center)
@@ -106,13 +123,22 @@ def apply_baselines(movie: np.ndarray, baselines: dict, *, center: bool = True, 
     same movie, or a different one -- e.g. a representative sample) to
     ``movie``. A per-pixel baseline broadcasts against any T, so this
     works the same whether ``movie`` is the whole movie the baseline was
-    fit from or just one time-chunk of a much longer one."""
-    movie = np.asarray(movie, dtype=float)
+    fit from or just one time-chunk of a much longer one.
+
+    Works on one float64 copy of ``movie``, transformed in place;
+    ``movie`` itself is never modified. Chaining ``movie - c``, ``/ s``
+    and ``np.nan_to_num`` instead allocates a new movie-sized float64
+    array at every step."""
+    out = np.array(movie, dtype=float)  # always a copy, even of a float64 movie
     if center and "center" in baselines:
-        movie = movie - baselines["center"]
+        out -= baselines["center"]
     if normalize and "normalize" in baselines:
-        movie = movie / baselines["normalize"]
-    return np.nan_to_num(movie, nan=0.0)
+        out /= baselines["normalize"]
+    # np.nan_to_num builds three whole-array boolean masks (nan, +inf,
+    # -inf) even with copy=False; a slab at a time keeps them slab-sized.
+    for sl in iter_axis_slices(out.shape, 0):
+        np.nan_to_num(out[sl], copy=False, nan=0.0)
+    return out
 
 
 def normalize_movie(
@@ -130,8 +156,10 @@ def normalize_movie(
     (reduced over time) rather than one global scalar for the whole
     movie. ``center_baseline`` in {"min", "median", "mean", "mode"},
     ``norm_baseline`` in {"median", "mean", "max", "robuststd"}.
+
+    With per-pixel baselines, peak memory is ``movie`` plus one float64
+    copy of it (the result) -- see compute_baselines/apply_baselines.
     """
-    movie = np.asarray(movie, dtype=float)
     baselines = compute_baselines(
         movie, center=center, normalize=normalize, center_baseline=center_baseline, norm_baseline=norm_baseline,
         pixel_center=pixel_center, pixel_norm=pixel_norm,
@@ -158,12 +186,20 @@ def describe_normalization(
 def summary_stats(movie: np.ndarray) -> dict[str, float]:
     """Basic distribution summary -- a quick sanity check that a
     centering/normalization transform did something reasonable (values
-    aren't blowing up or collapsing to zero)."""
+    aren't blowing up or collapsing to zero). ``std`` is accumulated a
+    slab at a time: ndarray.std() first builds a whole-movie
+    ``movie - mean`` temporary (float64 for a float64 movie)."""
+    movie = np.asarray(movie)
+    mean = movie.mean(dtype=np.float64)
+    sq_dev = 0.0
+    for sl in iter_axis_slices(movie.shape, 0):
+        dev = np.subtract(movie[sl], mean, dtype=np.float64)
+        sq_dev += float(np.vdot(dev, dev))
     return {
         "min": float(movie.min()),
         "max": float(movie.max()),
-        "mean": float(movie.mean()),
-        "std": float(movie.std()),
+        "mean": float(mean),
+        "std": float(np.sqrt(sq_dev / movie.size)),
     }
 
 

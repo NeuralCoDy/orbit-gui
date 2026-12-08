@@ -102,6 +102,13 @@ project memory for the full roadmap.
   without any leak once motion correction moved to float32.
 - README: list the supported Python versions (3.10-3.13, 3.13 recommended) and
   why 3.14 doesn't install yet.
+- Normalization: Apply works on one float64 copy of the movie instead of several.
+  With per-pixel baselines (the default) it now peaks at about 3 times the size
+  of a float32 movie instead of 8.25 times: about 19 GiB instead of about 49 GiB
+  for a 6 GiB movie, which could get the app killed for running out of memory.
+  The normalized values are unchanged. The tab's before/after mean and std are
+  now summed in float64, so a float32 movie's "before" numbers can change in the
+  8th significant digit.
 
 ### 0.1.3
 

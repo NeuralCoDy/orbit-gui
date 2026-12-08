@@ -1,3 +1,5 @@
+import tracemalloc
+
 import numpy as np
 
 from orbit.normalization import describe_normalization, normalize_movie, pixel_value_histogram, robust_std, summary_stats
@@ -95,6 +97,45 @@ def test_normalize_movie_no_nans_in_output():
     movie = rng.random((4, 4, 10))
     result = normalize_movie(movie)
     assert not np.any(np.isnan(result))
+
+
+def test_normalize_movie_leaves_a_float64_input_untouched():
+    # apply_baselines transforms its working copy in place -- a float64
+    # movie, which np.asarray would hand back as-is, must not be that copy.
+    rng = np.random.default_rng(4)
+    movie = rng.random((5, 4, 30)) * 100
+    original = movie.copy()
+    normalize_movie(movie, center_baseline="median", norm_baseline="robuststd", pixel_center=True, pixel_norm=True)
+    np.testing.assert_array_equal(movie, original)
+
+
+def test_normalize_movie_float32_input_matches_its_float64_upcast():
+    # Per-pixel baselines are computed from the movie in its own dtype
+    # (no whole-movie float64 copy) -- a float32 movie must still get
+    # float64-precision baselines. H=340 spans several chunked blocks, and
+    # an even T makes the median average its two middle values.
+    rng = np.random.default_rng(5)
+    movie = (rng.random((340, 3, 12)) * 100).astype(np.float32)
+    for center_baseline, norm_baseline in [("median", "median"), ("mean", "mean"), ("min", "max"), ("mode", "robuststd")]:
+        kwargs = dict(center_baseline=center_baseline, norm_baseline=norm_baseline, pixel_center=True, pixel_norm=True)
+        got = normalize_movie(movie, **kwargs)
+        want = normalize_movie(movie.astype(np.float64), **kwargs)
+        np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-12)
+
+
+def test_normalize_movie_peak_memory_is_one_float64_copy():
+    # Per-pixel baselines plus apply_baselines' in-place transform: the
+    # float64 result (2x a float32 movie) and slab-sized temporaries.
+    # Chained whole-array operations instead peaked near 7x.
+    rng = np.random.default_rng(6)
+    movie = (rng.random((1000, 100, 400)) * 200).astype(np.float32)
+
+    tracemalloc.start()
+    normalize_movie(movie, center_baseline="mode", norm_baseline="robuststd", pixel_center=True, pixel_norm=True)
+    _current, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    assert peak < 3 * movie.nbytes, f"peak {peak / movie.nbytes:.2f}x the float32 movie"
 
 
 def test_summary_stats_reports_expected_keys_and_values():

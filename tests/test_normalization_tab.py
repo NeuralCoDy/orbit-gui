@@ -1,3 +1,5 @@
+import tracemalloc
+
 import numpy as np
 import pytest
 
@@ -6,7 +8,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from orbitapp.state import AppState  # noqa: E402
-from orbitapp.tabs.normalization_tab import NormalizationTab, _plot_histogram  # noqa: E402
+from orbitapp.tabs.normalization_tab import NormalizationTab, _plot_histogram, _run_and_assess  # noqa: E402
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -183,3 +185,23 @@ def test_extract_metrics_returns_before_after_stats():
     metrics = tab._extract_metrics(result)
 
     assert metrics == {"stats_before": {"min": 0.0}, "stats_after": {"min": 1.0}}
+
+
+def test_apply_peak_memory_is_about_one_float64_copy():
+    # What Apply runs on an in-RAM movie, with the tab's default settings:
+    # normalize_movie, summary_stats of the input and of the result, and the
+    # QC traces. That costs the float64 result (2x a float32 movie) plus
+    # block-sized temporaries, about 2.8x here. Whole-movie float64
+    # temporaries (an up-front upcast, movie - center, / scale,
+    # np.nan_to_num) used to take it to about 7x, and ndarray.std() in
+    # summary_stats alone still adds a result-sized one (about 4x).
+    rng = np.random.default_rng(7)
+    movie = (rng.random((1000, 100, 400)) * 200).astype(np.float32)
+    kwargs = NormalizationTab(AppState())._kwargs()
+
+    tracemalloc.start()
+    _run_and_assess(movie, **kwargs)
+    _current, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    assert peak < 3.5 * movie.nbytes, f"peak {peak / movie.nbytes:.2f}x the float32 movie"
