@@ -114,6 +114,13 @@ project memory for the full roadmap.
   size of a float32 movie (9 times with robuststd); it now peaks at about 3 times
   (3.5 times with mode). The baselines are unchanged, except that a whole-movie
   mean is now summed straight from the movie and can differ in its last bits.
+- Movie players: showing a movie no longer takes about 4.5 times its size in extra
+  memory. Every player (the Load tab's, which shows each movie as soon as it
+  loads, and every Play button) builds its contrast histogram from the means of
+  every 30 frames, and roiapp 0.1.0's movieslider computed those from float64
+  copies of the whole movie, two at a time plus NaN masks: about 27 GiB on top of
+  a 6 GiB movie. orbit now swaps in a version that works a few frames at a time
+  and returns the same values.
 
 ### 0.1.3
 
