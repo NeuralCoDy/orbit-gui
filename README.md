@@ -126,6 +126,9 @@ project memory for the full roadmap.
   Detrending tab draws that trace whenever a movie loads and whenever any stage
   commits, so committing a mask on a 6 GiB movie could take the app past 35 GiB.
   The trace, and so the detrending itself, is unchanged.
+- Mask: Apply fits the mask on the float64 mean image without a float64 copy of
+  the whole movie, so it peaks at about 2 times the size of a float32 movie
+  instead of 3. The masks are unchanged.
 
 ### 0.1.3
 

@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton
 
+from orbit._blocks import iter_axis_slices
 from orbit._volumetric import depth_project
 from orbit.masking import apply_mask, apply_mask_3d, compute_mask
 
@@ -59,13 +60,33 @@ def _mask_kwargs(action: str, params: dict) -> dict:
     return {}
 
 
+def _mean_image(movie: np.ndarray) -> np.ndarray:
+    """Per-pixel float64 mean over time of an (H, W, T) movie -- exactly
+    ``np.asarray(movie, dtype=np.float64).mean(axis=2)``, which every
+    method fits its mask on -- widened one slab of rows at a time instead
+    of as a whole float64 copy (2x a float32 movie)."""
+    out = np.empty(movie.shape[:2], dtype=np.float64)
+    for rows in iter_axis_slices(movie.shape, 0):
+        out[rows] = np.asarray(movie[rows], dtype=np.float64).mean(axis=2)
+    return out
+
+
+def _mean_volume(movie: np.ndarray) -> np.ndarray:
+    """_mean_image's volumetric counterpart: the per-voxel float64 mean
+    over time (axis 0) of a (T, L, W, D) movie, one slab of L at a time."""
+    out = np.empty(movie.shape[1:], dtype=np.float64)
+    for planes in iter_axis_slices(movie.shape, 1):
+        out[planes] = np.asarray(movie[:, planes], dtype=np.float64).mean(axis=0)
+    return out
+
+
 def _run_and_assess(movie: np.ndarray, action: str, **kwargs) -> dict:
     """Runs off the GUI thread for every Method (called directly,
     synchronously, for the trivial "clear" path)."""
     if action == "clear":
         mask = np.ones(movie.shape[:2], dtype=bool)
     else:
-        mask = compute_mask(np.asarray(movie, dtype=np.float64).mean(axis=2), action, **kwargs)
+        mask = compute_mask(_mean_image(movie), action, **kwargs)
     masked = apply_mask(movie, mask)
     return {"masked": masked, "mask": mask, "fraction_kept": float(mask.mean())}
 
@@ -79,7 +100,7 @@ def _run_and_assess_3d(movie: np.ndarray, action: str, **kwargs) -> dict:
     if action == "clear":
         mask = np.ones(movie.shape[1:], dtype=bool)
     else:
-        mask = compute_mask(np.asarray(movie, dtype=np.float64).mean(axis=0), action, **kwargs)
+        mask = compute_mask(_mean_volume(movie), action, **kwargs)
     masked = apply_mask_3d(movie, mask)
     return {
         "masked": depth_project(masked),  # (L, W, T) -- for display only
@@ -205,9 +226,8 @@ class MaskTab(StageTab):
         if action == "clear":
             mask = np.ones(source.shape[:2], dtype=bool)
         else:
-            preview = preview_slice(source)
             mask = compute_mask(
-                np.asarray(preview, dtype=np.float64).mean(axis=2), action, **_mask_kwargs(action, self._pending_params)
+                _mean_image(preview_slice(source)), action, **_mask_kwargs(action, self._pending_params)
             )
 
         T = source.shape[-1]
@@ -265,9 +285,8 @@ class MaskTab(StageTab):
         if action == "clear":
             mask = np.ones(source.shape[1:], dtype=bool)
         else:
-            preview = preview_slice_volumetric(source)
             mask = compute_mask(
-                np.asarray(preview, dtype=np.float64).mean(axis=0), action, **_mask_kwargs(action, self._pending_params)
+                _mean_volume(preview_slice_volumetric(source)), action, **_mask_kwargs(action, self._pending_params)
             )
 
         T = source.shape[0]

@@ -1,3 +1,6 @@
+import functools
+import tracemalloc
+
 import numpy as np
 import pytest
 
@@ -5,10 +8,11 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
+from orbit._blocks import iter_axis_slices  # noqa: E402
 from orbit.masking import apply_mask, apply_mask_3d, compute_mask, triangle_mask  # noqa: E402
 from orbitapp.io import is_memmap, load_movie  # noqa: E402
 from orbitapp.state import AppState  # noqa: E402
-from orbitapp.tabs.mask_tab import MaskTab  # noqa: E402
+from orbitapp.tabs.mask_tab import MaskTab, _mean_image, _mean_volume, _run_and_assess  # noqa: E402
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -369,3 +373,41 @@ def test_turning_volumetric_off_leaves_the_2d_masking_path_unaffected():
     assert not is_memmap(state.active_data())
     assert state.active_data().shape == movie.shape
     assert "Mask" in state.pipeline[-1]
+
+
+def test_mean_images_equal_the_float64_mean_of_the_whole_movie(monkeypatch):
+    # Every method fits its mask on the float64 mean image. Built one slab
+    # of rows (of planes, for a volume) at a time, it must be exactly the
+    # float64 mean of the whole movie, so every method still draws the same
+    # mask: for float32 and float64 movies (summation order shows only in
+    # the latter), in ~64 MiB float64 slabs (both movies span several) and
+    # in slabs of a single row (plane).
+    rng = np.random.default_rng(11)
+    movie = rng.random((1000, 100, 400), dtype=np.float32) * 200
+    volume = rng.random((40, 1200, 20, 30), dtype=np.float32) * 200
+
+    for m, v in ((movie, volume), (movie.astype(np.float64), volume.astype(np.float64))):
+        want_image = np.asarray(m, dtype=np.float64).mean(axis=2)
+        want_volume = np.asarray(v, dtype=np.float64).mean(axis=0)
+        np.testing.assert_array_equal(_mean_image(m), want_image)
+        np.testing.assert_array_equal(_mean_volume(v), want_volume)
+        with monkeypatch.context() as patch:
+            one_per_slab = functools.partial(iter_axis_slices, target_bytes=1)
+            patch.setattr("orbitapp.tabs.mask_tab.iter_axis_slices", one_per_slab)
+            np.testing.assert_array_equal(_mean_image(m), want_image)
+            np.testing.assert_array_equal(_mean_volume(v), want_volume)
+
+
+def test_apply_peak_memory_is_the_masked_movie_plus_a_slab():
+    # Apply fits the mask on the float64 mean image, then masks the movie
+    # into a new float32 array (1x). The mean image used to come from a
+    # float64 copy of the whole movie, 2x a float32 one.
+    rng = np.random.default_rng(12)
+    movie = rng.random((1000, 100, 400), dtype=np.float32) * 200
+
+    tracemalloc.start()
+    _run_and_assess(movie, "otsu")
+    _current, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    assert peak < 1.5 * movie.nbytes, f"peak {peak / movie.nbytes:.2f}x the float32 movie"
