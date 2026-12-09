@@ -2,7 +2,14 @@ import tracemalloc
 
 import numpy as np
 
-from orbit.normalization import describe_normalization, normalize_movie, pixel_value_histogram, robust_std, summary_stats
+from orbit.normalization import (
+    compute_baselines,
+    describe_normalization,
+    normalize_movie,
+    pixel_value_histogram,
+    robust_std,
+    summary_stats,
+)
 
 
 def test_robust_std_matches_std_for_normal_data():
@@ -136,6 +143,53 @@ def test_normalize_movie_peak_memory_is_one_float64_copy():
     tracemalloc.stop()
 
     assert peak < 3 * movie.nbytes, f"peak {peak / movie.nbytes:.2f}x the float32 movie"
+
+
+def test_whole_movie_baselines_of_a_float32_movie_equal_the_float64_formulas():
+    # Whole-movie (pixel-wise off) median, mode and robuststd read a
+    # float32 movie in its own dtype, but must equal the plain formulas on
+    # its float64 copy exactly: odd and even sizes, many ties (values
+    # rounded to 0.1), and a NaN (median/robuststd -> NaN, the mode skips
+    # it) or an inf.
+    from orbit.projections import _half_sample_mode_1d
+
+    rng = np.random.default_rng(8)
+    for shape in [(31, 7, 41), (31, 7, 40)]:
+        for bad in (None, np.nan, np.inf):
+            movie = np.round(rng.normal(600, 40, shape), 1).astype(np.float32)
+            if bad is not None:
+                movie[1, 2, 3] = bad
+            wide = movie.astype(np.float64)
+            want = [
+                np.median(wide),
+                _half_sample_mode_1d(wide.ravel()),
+                np.median(np.abs(wide - np.median(wide))) / 0.6741891400433162,
+            ]
+            got = [
+                compute_baselines(movie, center_baseline="median", normalize=False)["center"],
+                compute_baselines(movie, center_baseline="mode", normalize=False)["center"],
+                compute_baselines(movie, center=False, norm_baseline="robuststd")["normalize"],
+            ]
+            np.testing.assert_array_equal(got, want, err_msg=f"shape {shape}, bad value {bad}")
+
+
+def test_whole_movie_baselines_peak_memory_stays_near_one_float64_copy():
+    # Whole-movie baselines used to start from a float64 copy of the movie
+    # and copy that again: 5x a float32 movie for median, 7.25x for mode,
+    # 9x for robuststd. Now median and mode work on one copy in the movie's
+    # own dtype and robuststd on one float64 |movie - median|, so the
+    # float64 result (2x, plus slabs) is the peak -- except the mode's
+    # first half-width scan, which takes it to about 2.5x.
+    rng = np.random.default_rng(9)
+    movie = (rng.random((1000, 100, 400)) * 200).astype(np.float32)
+
+    for center_baseline, norm_baseline in [("mode", "robuststd"), ("median", "median")]:
+        tracemalloc.start()
+        normalize_movie(movie, center_baseline=center_baseline, norm_baseline=norm_baseline)
+        _current, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+
+        assert peak < 3 * movie.nbytes, f"{center_baseline}/{norm_baseline}: peak {peak / movie.nbytes:.2f}x the float32 movie"
 
 
 def test_summary_stats_reports_expected_keys_and_values():

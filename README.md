@@ -109,6 +109,11 @@ project memory for the full roadmap.
   The normalized values are unchanged. The tab's before/after mean and std are
   now summed in float64, so a float32 movie's "before" numbers can change in the
   8th significant digit.
+- Normalization: whole-movie baselines ("per-pixel" unchecked) no longer copy the
+  movie to float64 either. Apply with them used to peak at about 8.25 times the
+  size of a float32 movie (9 times with robuststd); it now peaks at about 3 times
+  (3.5 times with mode). The baselines are unchanged, except that a whole-movie
+  mean is now summed straight from the movie and can differ in its last bits.
 
 ### 0.1.3
 
