@@ -65,7 +65,8 @@ def _run_and_assess(movie: np.ndarray, action: str, **kwargs) -> dict:
     if action == "clear":
         mask = np.ones(movie.shape[:2], dtype=bool)
     else:
-        mask = compute_mask(np.asarray(movie, dtype=np.float64).mean(axis=2), action, **kwargs)
+        # dtype= accumulates in float64 without copying the movie first.
+        mask = compute_mask(movie.mean(axis=2, dtype=np.float64), action, **kwargs)
     masked = apply_mask(movie, mask)
     return {"masked": masked, "mask": mask, "fraction_kept": float(mask.mean())}
 
@@ -79,7 +80,8 @@ def _run_and_assess_3d(movie: np.ndarray, action: str, **kwargs) -> dict:
     if action == "clear":
         mask = np.ones(movie.shape[1:], dtype=bool)
     else:
-        mask = compute_mask(np.asarray(movie, dtype=np.float64).mean(axis=0), action, **kwargs)
+        # See _run_and_assess -- same no-copy accumulation, axis 0 here.
+        mask = compute_mask(movie.mean(axis=0, dtype=np.float64), action, **kwargs)
     masked = apply_mask_3d(movie, mask)
     return {
         "masked": depth_project(masked),  # (L, W, T) -- for display only
@@ -206,8 +208,9 @@ class MaskTab(StageTab):
             mask = np.ones(source.shape[:2], dtype=bool)
         else:
             preview = preview_slice(source)
+            # dtype= accumulates in float64 without copying the preview first.
             mask = compute_mask(
-                np.asarray(preview, dtype=np.float64).mean(axis=2), action, **_mask_kwargs(action, self._pending_params)
+                preview.mean(axis=2, dtype=np.float64), action, **_mask_kwargs(action, self._pending_params)
             )
 
         T = source.shape[-1]
@@ -266,8 +269,9 @@ class MaskTab(StageTab):
             mask = np.ones(source.shape[1:], dtype=bool)
         else:
             preview = preview_slice_volumetric(source)
+            # See _chunked_commit -- same no-copy accumulation, axis 0 here.
             mask = compute_mask(
-                np.asarray(preview, dtype=np.float64).mean(axis=0), action, **_mask_kwargs(action, self._pending_params)
+                preview.mean(axis=0, dtype=np.float64), action, **_mask_kwargs(action, self._pending_params)
             )
 
         T = source.shape[0]

@@ -34,6 +34,23 @@ def test_noise_std_projection_matches_per_trace_estimate_noise_std():
             assert np.isclose(projected[r, c], estimate_noise_std(movie[r, c, :]))
 
 
+def test_noise_std_projection_is_independent_of_pixel_row_block_size(monkeypatch):
+    # Each pixel's PSD is independent of every other pixel's (see
+    # noise_std_projection's docstring), so the result must not depend
+    # on how rows are split into blocks.
+    from orbit import cnmf_e_init as _cnmf_e_init
+
+    movie = _synthetic_1p_movie(height=12, width=12, n_frames=200, seed=4)
+
+    monkeypatch.setattr(_cnmf_e_init, "_NOISE_BLOCK_BYTES", 1)  # one row per block
+    many_blocks = noise_std_projection(movie)
+
+    monkeypatch.setattr(_cnmf_e_init, "_NOISE_BLOCK_BYTES", 10**9)  # every row in one block
+    one_block = noise_std_projection(movie)
+
+    np.testing.assert_allclose(many_blocks, one_block)
+
+
 def test_peak_to_noise_ratio_projection_higher_at_active_pixel_than_background():
     movie = _synthetic_1p_movie()
     pnr = peak_to_noise_ratio_projection(movie)

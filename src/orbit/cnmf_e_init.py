@@ -21,28 +21,39 @@ from __future__ import annotations
 
 import numpy as np
 
-from ._blocks import chunked_median
+from ._blocks import chunked_median, iter_axis_slices
 from ._masks import disk_mask
 from ._peak_picking import select_separated_pixels
 from .cnmf_deconvolution import _fast_welch_psd
 from .cnmf_init import finetune_component, gaussian_blur_movie
 from .projections import local_correlation_projection
 
+# _fast_welch_psd's segment/FFT buffers cost several times a block's raw
+# bytes, so a tighter budget than iter_axis_slices' 64 MiB default keeps
+# that multiplier from mattering (same reasoning as denoising._WAVELET_BLOCK_BYTES).
+_NOISE_BLOCK_BYTES = 8 * 1024 * 1024
+
 
 def noise_std_projection(movie: np.ndarray, freq_range: tuple[float, float] = (0.25, 0.5)) -> np.ndarray:
-    """Per-pixel high-frequency-band noise estimate -- the same Welch-PSD
-    formula as cnmf_deconvolution.estimate_noise_std, applied to every
-    pixel's trace at once via _fast_welch_psd's own batched last-axis
-    support instead of a Python loop calling that function P times
-    (confirmed numerically identical to the per-trace function, output
-    for output)."""
+    """Per-pixel high-frequency-band noise estimate (same Welch-PSD
+    formula as cnmf_deconvolution.estimate_noise_std, confirmed
+    numerically identical). Processes pixel rows in blocks (see
+    orbit._blocks) instead of casting the whole movie to float64 at
+    once -- each pixel's PSD is independent of the others, so blocking
+    changes nothing but memory."""
     height, width, n_frames = movie.shape
-    flat = np.ascontiguousarray(movie, dtype=np.float64).reshape(-1, n_frames)
-    freqs, psd = _fast_welch_psd(flat, nperseg=min(n_frames, 256))
+    flat = np.ascontiguousarray(movie).reshape(-1, n_frames)  # a view if already contiguous -- no cast yet
+    nperseg = min(n_frames, 256)
+
+    freqs = np.fft.rfftfreq(nperseg)  # depends only on nperseg, not the data
     band = (freqs >= freq_range[0]) & (freqs <= freq_range[1])
     if not band.any():
         band = freqs >= freq_range[0]
-    noise = np.sqrt(np.exp(np.mean(np.log(psd[:, band] / 2 + 1e-10), axis=1)))
+
+    noise = np.empty(flat.shape[0], dtype=np.float64)
+    for sl in iter_axis_slices(flat.shape, axis=0, target_bytes=_NOISE_BLOCK_BYTES):
+        _, psd = _fast_welch_psd(flat[sl], nperseg=nperseg)  # casts only this block to float64
+        noise[sl] = np.sqrt(np.exp(np.mean(np.log(psd[:, band] / 2 + 1e-10), axis=1)))
     return noise.reshape(height, width)
 
 
