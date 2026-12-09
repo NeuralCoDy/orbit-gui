@@ -1,3 +1,5 @@
+import tracemalloc
+
 import numpy as np
 from scipy.optimize import curve_fit
 
@@ -439,3 +441,75 @@ def test_detrend_movie_3d_exponential_flattens_a_synthetic_multiplicative_drift(
     raw_drop = trace[0] - trace[-1]
     corrected_drop = abs(corrected_trace[-50:].mean() - corrected_trace[:50].mean())
     assert corrected_drop < raw_drop * 0.2
+
+
+def test_fov_average_traces_equal_the_float64_formulas_without_a_whole_movie_copy():
+    # Each frame (volume) is averaged in float64 over all its kept pixels
+    # (voxels) at once, a slab of frames at a time: the same values as the
+    # plain formulas on a float64 copy of the whole movie, for float32 and
+    # float64 movies, with and without a mask. Both movies span several
+    # ~64 MiB float64 slabs.
+    rng = np.random.default_rng(21)
+    movie = rng.random((1000, 100, 400), dtype=np.float32) * 200 + 50
+    mask = rng.random((1000, 100)) > 0.3
+    volume = rng.random((60, 300, 40, 30), dtype=np.float32) * 200 + 50
+    mask_3d = rng.random((300, 40, 30)) > 0.3
+
+    def first_frame_normalized(trace):
+        return trace / trace[0]
+
+    for m in (movie, movie.astype(np.float64)):
+        wide = np.asarray(m, dtype=np.float64)
+        np.testing.assert_array_equal(fov_average_trace(m), first_frame_normalized(wide.mean(axis=(0, 1))))
+        np.testing.assert_array_equal(fov_average_trace(m, mask), first_frame_normalized(wide[mask].mean(axis=0)))
+    wide = np.asarray(volume, dtype=np.float64)
+    np.testing.assert_array_equal(fov_average_trace_3d(volume), first_frame_normalized(wide.mean(axis=(1, 2, 3))))
+    np.testing.assert_array_equal(
+        fov_average_trace_3d(volume, mask_3d), first_frame_normalized(wide[:, mask_3d].mean(axis=1))
+    )
+
+
+def test_fov_average_traces_stay_exact_where_a_slab_would_hold_one_frame(monkeypatch):
+    # numpy adds up a lone frame's (volume's) pixels in a different order
+    # than those of several frames side by side, which can move a float64
+    # movie's means in their last bits. So no slab holds a single frame:
+    # not a trailing one (T one past a multiple of the slab length), and
+    # not every one (a frame over the slab budget on its own, forced here
+    # with frames_per_slab=1).
+    rng = np.random.default_rng(23)
+    movie = rng.random((37, 29, 14)) * 1000 + 100
+    mask = rng.random((37, 29)) > 0.3
+    volume = rng.random((14, 7, 11, 5)) * 1000 + 100
+    mask_3d = rng.random((7, 11, 5)) > 0.3
+
+    def first_frame_normalized(trace):
+        return trace / trace[0]
+
+    for frames_per_slab in (1, 2, 3, 4):
+        for n_frames in (12, 13, 14):
+            m, v = np.ascontiguousarray(movie[:, :, :n_frames]), volume[:n_frames]
+            monkeypatch.setattr("orbit.detrending._DEFAULT_TARGET_BYTES", frames_per_slab * 8 * 37 * 29)
+            np.testing.assert_array_equal(fov_average_trace(m), first_frame_normalized(m.mean(axis=(0, 1))))
+            np.testing.assert_array_equal(fov_average_trace(m, mask), first_frame_normalized(m[mask].mean(axis=0)))
+            monkeypatch.setattr("orbit.detrending._DEFAULT_TARGET_BYTES", frames_per_slab * 8 * 7 * 11 * 5)
+            np.testing.assert_array_equal(fov_average_trace_3d(v), first_frame_normalized(v.mean(axis=(1, 2, 3))))
+            np.testing.assert_array_equal(
+                fov_average_trace_3d(v, mask_3d), first_frame_normalized(v[:, mask_3d].mean(axis=1))
+            )
+
+
+def test_fov_average_trace_peak_memory_is_a_slab_not_a_float64_movie():
+    # The Detrending tab draws this trace on every load and every stage's
+    # commit. It used to start from a float64 copy of the whole movie (2x
+    # a float32 one), and with a committed mask copy the kept pixels out of
+    # that (up to 2x more).
+    rng = np.random.default_rng(22)
+    movie = rng.random((1000, 100, 400), dtype=np.float32) * 200
+    mask = rng.random((1000, 100)) > 0.3
+
+    tracemalloc.start()
+    fov_average_trace(movie, mask)
+    _current, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    assert peak < 0.75 * movie.nbytes, f"peak {peak / movie.nbytes:.2f}x the float32 movie"

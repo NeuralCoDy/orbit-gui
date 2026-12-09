@@ -121,6 +121,11 @@ project memory for the full roadmap.
   copies of the whole movie, two at a time plus NaN masks: about 27 GiB on top of
   a 6 GiB movie. orbit now swaps in a version that works a few frames at a time
   and returns the same values.
+- Detrending: the field-of-view average trace no longer copies the whole movie to
+  float64, nor, with a committed mask, its kept pixels a second time. The
+  Detrending tab draws that trace whenever a movie loads and whenever any stage
+  commits, so committing a mask on a 6 GiB movie could take the app past 35 GiB.
+  The trace, and so the detrending itself, is unchanged.
 
 ### 0.1.3
 
