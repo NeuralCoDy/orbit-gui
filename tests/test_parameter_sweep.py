@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from orbit.motion_sweep import sweep_method
+from orbit.parameter_sweep import sweep_method
 
 # A fake run_candidate whose "goodness" is monotonic in how close each
 # param is to its own target -- mmd_score and mcm_gain (see
