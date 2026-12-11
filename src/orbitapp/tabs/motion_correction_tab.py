@@ -27,7 +27,7 @@ from orbit.motion_metrics import (
     spatiotemporal_svd,
 )
 from orbit.motion_selection import rank_candidates
-from orbit.motion_sweep import sweep_method
+from orbit.parameter_sweep import sweep_method
 
 from ..fits_io import create_fits_memmap
 from ..io import preview_slice
@@ -268,6 +268,7 @@ def _run_parameter_sweep(movie: np.ndarray, method: str, n_components: int) -> l
     return sweep_method(
         spec["fixed"], spec["grid"], spec["coordinate"],
         run_candidate=lambda params: _run_sweep_candidate(movie, method, n_components, sv_before, mcm_before, params),
+        rank_candidates=rank_candidates,
     )
 
 

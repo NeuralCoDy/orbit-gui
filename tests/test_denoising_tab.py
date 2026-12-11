@@ -1,3 +1,5 @@
+import functools
+
 import numpy as np
 import pytest
 
@@ -497,3 +499,169 @@ def test_turning_volumetric_off_leaves_the_2d_denoising_path_unaffected():
     assert not is_memmap(state.active_data())
     assert state.active_data().shape == movie.shape
     assert state.pipeline == ["Load", "Gaussian Denoising"]
+
+
+# -- Parameter sweep (orbit.parameter_sweep/orbit.denoising_selection) --
+
+
+class _FakeSweepDialog:
+    """Stands in for ParameterSweepDialog -- the real one's exec() would
+    block on a real event loop waiting for a user click. Captures what
+    the tab built the dialog with, and exec() returns as if the user
+    either picked ``accept_row`` (None = closed without picking).
+    Swallows metric_columns/render_metrics/score_description, which
+    DenoisingTab passes but these tests don't need to inspect."""
+
+    last_instance: "_FakeSweepDialog | None" = None
+
+    def __init__(self, ranked, method_label, parent=None, accept_row=None, **_metric_kwargs):
+        self.ranked = ranked
+        self.method_label = method_label
+        self.selected_candidate = None
+        self._accept_row = accept_row
+        type(self).last_instance = self
+
+    def exec(self):
+        if self._accept_row is None:
+            return 0
+        self.selected_candidate = self.ranked[self._accept_row]
+        return 1
+
+
+def _patch_sweep_dialog(monkeypatch, accept_row=None):
+    monkeypatch.setattr(
+        "orbitapp.tabs.denoising_tab.ParameterSweepDialog", functools.partial(_FakeSweepDialog, accept_row=accept_row)
+    )
+
+
+def _sweep_movie(seed=4):
+    rng = np.random.default_rng(seed)
+    return rng.standard_normal((16, 16, 40)).astype(np.float32)
+
+
+def test_sweep_parameters_runs_the_selected_algorithms_sweep_and_ranks_it(monkeypatch):
+    _patch_sweep_dialog(monkeypatch)
+
+    state = AppState()
+    state.load("movie.npy", _sweep_movie())
+    tab = DenoisingTab(state)
+    tab.on_data_loaded()
+    tab.method_combo.setCurrentText("Gaussian Filter")
+    assert tab.sweep_btn.isEnabled()
+
+    tab._sweep_parameters()
+    assert not tab.sweep_btn.isEnabled()  # disabled while the sweep runs
+    tab._sweep_worker.wait(60000)
+    for _ in range(50):
+        QApplication.processEvents()
+
+    ranked = _FakeSweepDialog.last_instance.ranked
+    assert len(ranked) >= 6  # at least the grid stage's own 3x2 combinations
+    expected_keys = {"spatial_sigma", "temporal_sigma"}
+    assert all(set(c["params"]) == expected_keys for c in ranked)
+    assert [c["rank"] for c in ranked] == list(range(1, len(ranked) + 1))
+    assert tab.sweep_btn.isEnabled()
+    assert tab.commit_controls.apply_btn.isEnabled()
+
+
+def test_sweep_parameters_use_these_params_adopts_the_winner_via_restore_params(monkeypatch):
+    _patch_sweep_dialog(monkeypatch, accept_row=0)
+
+    state = AppState()
+    state.load("movie.npy", _sweep_movie())
+    tab = DenoisingTab(state)
+    tab.on_data_loaded()
+    tab.method_combo.setCurrentText("Median Filter")
+
+    tab._sweep_parameters()
+    tab._sweep_worker.wait(60000)
+    for _ in range(50):
+        QApplication.processEvents()
+
+    winner = _FakeSweepDialog.last_instance.ranked[0]["params"]
+    assert tab.median_space_spin.value() == winner["space_window"]
+    assert tab.median_time_spin.value() == winner["time_window"]
+    assert tab._pending_result is None  # adopting params never applies or commits anything
+
+
+def test_sweep_parameters_for_wavelet_translates_threshold_method_to_widget_name(monkeypatch):
+    # Regression check: _SWEEP_SPECS uses denoise_wavelet_time's own
+    # kwarg "method", which disagrees with this tab's widget-facing
+    # "threshold_method" (see restore_params) -- restore_params alone
+    # would silently drop it without _sweep_params_to_widget_params's
+    # translation.
+    _patch_sweep_dialog(monkeypatch, accept_row=0)
+
+    state = AppState()
+    state.load("movie.npy", _sweep_movie())
+    tab = DenoisingTab(state)
+    tab.on_data_loaded()
+    tab.method_combo.setCurrentText("Wavelet - Temporal (per pixel)")
+
+    tab._sweep_parameters()
+    tab._sweep_worker.wait(60000)
+    for _ in range(50):
+        QApplication.processEvents()
+
+    winner = _FakeSweepDialog.last_instance.ranked[0]["params"]
+    assert tab.wavelet_combo.currentText() == winner["wavelet"]
+    assert tab.level_spin.value() == winner["level"]
+    assert tab.threshold_combo.currentText() == winner["method"]
+
+
+def test_sweep_parameters_for_pca_translates_pca_kwargs_to_widget_names(monkeypatch):
+    # Regression check: _SWEEP_SPECS' pca entry uses pca_denoise's own
+    # kwarg names (n_components, block_frames, ...), which disagree with
+    # this tab's "pca_"-prefixed widget names.
+    _patch_sweep_dialog(monkeypatch, accept_row=0)
+
+    state = AppState()
+    state.load("movie.npy", _sweep_movie())
+    tab = DenoisingTab(state)
+    tab.on_data_loaded()
+    tab.method_combo.setCurrentText("PCA Denoising")
+
+    tab._sweep_parameters()
+    tab._sweep_worker.wait(60000)
+    for _ in range(50):
+        QApplication.processEvents()
+
+    winner = _FakeSweepDialog.last_instance.ranked[0]["params"]
+    assert tab.pca_n_components_spin.value() == winner["n_components"]
+    assert tab.pca_block_frames_spin.value() == winner["block_frames"]
+    assert tab.pca_spatial_overlap_spin.value() == winner["spatial_overlap"]
+    assert tab.pca_temporal_overlap_spin.value() == winner["temporal_overlap"]
+
+
+def test_sweep_disabled_for_volumetric_data():
+    state = AppState()
+    state.load("movie.npy", _sweep_movie())
+    tab = DenoisingTab(state)
+    tab.on_data_loaded()
+    assert tab.sweep_btn.isEnabled()
+
+    state.volumetric = True
+    tab.on_modality_changed()
+    assert not tab.sweep_btn.isEnabled()
+
+    state.volumetric = False
+    tab.on_modality_changed()
+    assert tab.sweep_btn.isEnabled()
+
+
+def test_sweep_specs_translate_to_keys_restore_params_recognizes():
+    # Guards against _SWEEP_SPECS (or _SWEEP_TO_WIDGET_KEYS) drifting
+    # from what restore_params actually knows how to set -- a param
+    # added to a _SWEEP_SPECS entry with no matching widget would
+    # otherwise show up fine in the sweep results table but silently
+    # fail to load when the user adopts it.
+    from orbitapp.tabs.denoising_tab import _SWEEP_SPECS, _sweep_params_to_widget_params
+
+    known_keys = {
+        "threshold_method", "wavelet", "level", "spatial_sigma", "temporal_sigma", "space_window", "time_window",
+        "pca_n_components", "pca_block_size", "pca_block_frames", "pca_spatial_overlap", "pca_temporal_overlap",
+    }
+    for algorithm, spec in _SWEEP_SPECS.items():
+        swept = {**spec["grid"], **spec["coordinate"]}
+        widget_params = _sweep_params_to_widget_params({key: 0 for key in swept})
+        assert set(widget_params) <= known_keys, f"{algorithm}: unrecognized keys {set(widget_params) - known_keys}"

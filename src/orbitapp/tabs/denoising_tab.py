@@ -23,7 +23,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton
 
 from orbit._blocks import iter_axis_slices
 from orbit._volumetric import depth_project
@@ -36,7 +36,9 @@ from orbit.denoising import (
     residual_energy_fraction,
 )
 from orbit.denoising_3d import denoise_gaussian_3d, denoise_median_3d
+from orbit.denoising_selection import rank_candidates as denoising_rank_candidates
 from orbit.ljung_box import default_max_lag
+from orbit.parameter_sweep import sweep_method
 from orbit.pca_denoise import pca_denoise
 from orbit.projections import local_correlation_projection
 from orbit.qc_traces import qc_trace_samples
@@ -45,7 +47,15 @@ from ..fits_io import create_fits_memmap
 from ..io import preview_slice
 from ..state import AppState
 from ..volumetric_io import preview_slice_volumetric
-from ..widgets import ParametersDialog, QCPlotGrid, add_location_markers, make_spinbox, pixels_to_data_pos, split_by_kind
+from ..widgets import (
+    ParametersDialog,
+    ParameterSweepDialog,
+    QCPlotGrid,
+    add_location_markers,
+    make_spinbox,
+    pixels_to_data_pos,
+    split_by_kind,
+)
 from ..workers import run_worker
 from .stage_tab import StageTab
 
@@ -98,6 +108,80 @@ _DENOISE_FUNCS_3D = {
     "gaussian": denoise_gaussian_3d,
     "median": denoise_median_3d,
 }
+
+# Parameter-sweep stage (see _run_parameter_sweep/orbit.parameter_sweep)
+# -- one spec per 2D algorithm, in each denoise function's OWN kwarg
+# names (unlike _ALGORITHM_KEYS above, which is widget-facing). "grid"
+# holds each algorithm's 2 highest-impact parameters (the warm-start
+# grid); "coordinate" holds the rest, swept one at a time in the order
+# given; "fixed" holds everything else, held constant throughout.
+# Candidate values are the user's own confirmed sweep ranges, not
+# derived from anything -- keep them in sync by hand if those ranges
+# change. block_size is fixed rather than swept so PCA's sweep never
+# needs to build a (int, int) tuple from a scalar grid value.
+_SWEEP_SPECS = {
+    "wavelet_time": {
+        "grid": {"level": [3, 4, 5], "wavelet": ["sym4", "db4"]},
+        "coordinate": {"method": ["bayes", "universal"]},
+        "fixed": {},
+    },
+    "wavelet_space": {
+        "grid": {"level": [3, 4, 5], "wavelet": ["sym4", "db4"]},
+        "coordinate": {"method": ["bayes", "universal"]},
+        "fixed": {},
+    },
+    "gaussian": {
+        "grid": {"spatial_sigma": [1.0, 2.0, 3.0], "temporal_sigma": [0.0, 1.0]},
+        "coordinate": {},
+        "fixed": {},
+    },
+    "median": {
+        "grid": {"space_window": [3, 5, 7], "time_window": [1, 3]},
+        "coordinate": {},
+        "fixed": {},
+    },
+    "pca": {
+        "grid": {"n_components": [10, 20, 40], "block_frames": [2000, 5000]},
+        "coordinate": {"spatial_overlap": [15, 30, 60], "temporal_overlap": [250, 500, 1000]},
+        "fixed": {"block_size": (250, 250)},
+    },
+}
+
+# _SWEEP_SPECS is in each denoise function's own kwarg names, which
+# disagree with this tab's widget-facing ones for the wavelet threshold
+# method ("method" here vs. "threshold_method" on the widget/
+# restore_params side) and for every PCA field (this tab's own widgets
+# are all "pca_"-prefixed) -- translates a sweep winner's params before
+# handing them to restore_params, which expects the same widget-facing
+# schema _current_fingerprint produces. Keys not in this map (every
+# gaussian/median key) pass through unchanged.
+_SWEEP_TO_WIDGET_KEYS = {
+    "method": "threshold_method",
+    "n_components": "pca_n_components",
+    "block_frames": "pca_block_frames",
+    "spatial_overlap": "pca_spatial_overlap",
+    "temporal_overlap": "pca_temporal_overlap",
+}
+
+
+def _sweep_params_to_widget_params(params: dict) -> dict:
+    return {_SWEEP_TO_WIDGET_KEYS.get(key, key): value for key, value in params.items()}
+
+
+# Metric columns for the parameter-sweep results table (ParameterSweepDialog)
+# -- this stage's own counterpart to orbitapp.widgets.method_comparison_dialog's
+# MOTION_METRIC_COLUMNS/motion_metric_values.
+DENOISING_METRIC_COLUMNS = ("Score", "Corr gain", "Ljung-Box pass rate", "Residual energy frac (info)")
+
+
+def denoising_metric_values(candidate: dict) -> tuple[str, str, str, str]:
+    components = candidate["score_components"]
+    return (
+        f"{candidate['score']:.3f}",
+        f"{components['corr_gain']:.3f}",
+        f"{100 * components['ljung_box_pass_rate']:.1f}%",
+        f"{candidate['residual_energy_fraction']:.3f}",
+    )
 
 
 def _ljung_box_n_exclude(algorithm: str, kwargs: dict) -> int:
@@ -186,6 +270,43 @@ def _run_and_assess(movie: np.ndarray, algorithm: str, **kwargs) -> dict:
     }
 
 
+def _run_sweep_candidate(movie: np.ndarray, algorithm: str, corr_before: float, params: dict) -> dict:
+    """The run_candidate callback orbit.parameter_sweep.sweep_method
+    calls once per parameter combination -- ``params`` is already in
+    the denoise function's own kwarg names (see _SWEEP_SPECS), so it's
+    passed straight through with no translation. ``corr_before`` is
+    passed in rather than recomputed here, since it depends only on
+    ``movie``, which is identical across every candidate in the sweep
+    (same optimization _run_method_comparison uses for motion
+    correction's sv_before/mcm_before). Returns just the metrics;
+    sweep_method attaches "params" itself (see its own _SweepRunner)."""
+    denoised = _DENOISE_FUNCS[algorithm](movie, **params)
+    n_exclude = min(_ljung_box_n_exclude(algorithm, params), default_max_lag(movie.shape[-1]) - 1)
+    ljung_box_failed, ljung_box_total = residual_autocorrelation_failures(movie, denoised, n_exclude=n_exclude)
+    return {
+        "corr_before": corr_before,
+        "corr_after": float(local_correlation_projection(denoised).mean()),
+        "ljung_box_failed": ljung_box_failed,
+        "ljung_box_total": ljung_box_total,
+        "residual_energy_fraction": residual_energy_fraction(movie, denoised),
+    }
+
+
+def _run_parameter_sweep(movie: np.ndarray, algorithm: str) -> list[dict]:
+    """Parameter-sweep stage for one already-chosen denoising algorithm:
+    a small warm-start grid over _SWEEP_SPECS[algorithm]'s 2 highest-
+    impact parameters, then a coordinate (one-at-a-time) search over the
+    rest, seeded from the grid's winner (orbit.parameter_sweep.sweep_method,
+    with orbit.denoising_selection's own ranking injected)."""
+    corr_before = float(local_correlation_projection(movie).mean())
+    spec = _SWEEP_SPECS[algorithm]
+    return sweep_method(
+        spec["fixed"], spec["grid"], spec["coordinate"],
+        run_candidate=lambda params: _run_sweep_candidate(movie, algorithm, corr_before, params),
+        rank_candidates=denoising_rank_candidates,
+    )
+
+
 def _depth_projected_residual_3d(movie: np.ndarray, denoised: np.ndarray) -> np.ndarray:
     """(T, L, W, D) ``movie``/``denoised`` -> the (L, W, T) max-projected
     residual the tab plays as a movie -- computed a frame-block at a time
@@ -245,6 +366,8 @@ class DenoisingTab(StageTab):
     _supports_volumetric = True
 
     def __init__(self, state: AppState, parent=None) -> None:
+        self._sweep_worker = None
+        self._sweep_algorithm_key: str | None = None
         super().__init__(state, apply_label="Apply Denoising", parent=parent)
         self.on_modality_changed()  # reflects state.volumetric's initial value, if already set
 
@@ -289,6 +412,15 @@ class DenoisingTab(StageTab):
         self.params_btn = QPushButton("Parameters...")
         self.params_btn.clicked.connect(self.params_dialog.exec)
         controls_row.addWidget(self.params_btn)
+        self.sweep_btn = QPushButton("Sweep Parameters...")
+        self.sweep_btn.setEnabled(False)
+        self.sweep_btn.setToolTip(
+            "Sweeps the CURRENTLY SELECTED algorithm's parameters: a small warm-start grid over "
+            "its 2 highest-impact parameters, then a one-at-a-time search over the rest, seeded "
+            "from the grid's winner."
+        )
+        self.sweep_btn.clicked.connect(self._sweep_parameters)
+        controls_row.addWidget(self.sweep_btn)
         controls_row.addWidget(self.commit_controls)
         controls_row.addStretch()
         return controls_row
@@ -309,8 +441,19 @@ class DenoisingTab(StageTab):
         group = _GROUP_BY_ALGORITHM[_ALGORITHM_KEYS[label]]
         self.params_dialog.show_only_group(group)
 
+    def _method_tools_available(self) -> bool:
+        """Whether Sweep Parameters should be enabled right now -- mirrors
+        commit_controls' own apply-enabled condition, since the sweep only
+        covers the 2D algorithms (_SWEEP_SPECS has no volumetric entry)
+        and needs data loaded. One place for this so _on_data_reset,
+        on_modality_changed, and the worker's own finished/failed handlers
+        can't drift apart (same reasoning as MotionCorrectionTab's own
+        _method_tools_available)."""
+        return self.state.active_data() is not None and not self.state.volumetric
+
     def _on_data_reset(self) -> None:
         self._location_markers.clear()
+        self.sweep_btn.setEnabled(self._method_tools_available())
 
     def _current_fingerprint(self) -> dict:
         """Only the fields the *selected* algorithm actually uses -- e.g.
@@ -397,6 +540,72 @@ class DenoisingTab(StageTab):
             self.busy_bar, "Running denoising and metrics (this can take a while)...",
             _run_and_assess, movie, algorithm, on_success=self._on_finished, on_failure=self._on_failed, **kwargs,
         )
+
+    def _disable_controls_for_background_job(self) -> None:
+        """Sweep Parameters is an independent FunctionWorker sharing
+        self.busy_bar with Apply/Commit's own worker, so only one may
+        run at a time (same reasoning as MotionCorrectionTab's own
+        version of this method)."""
+        self.sweep_btn.setEnabled(False)
+        self.commit_controls.set_apply_enabled(False)
+        self.commit_controls.set_commit_enabled(False)
+
+    def _restore_controls_after_background_job(self) -> None:
+        """Inverse of _disable_controls_for_background_job -- recomputed
+        from the actual current state rather than unconditionally
+        re-enabled, so a data reset or volumetric toggle that happened
+        mid-sweep isn't overwritten once the worker finishes."""
+        self.sweep_btn.setEnabled(self._method_tools_available())
+        self.commit_controls.set_apply_enabled(self.state.active_data() is not None)
+        self.commit_controls.set_commit_enabled(self._pending_result is not None)
+
+    def _sweep_parameters(self) -> None:
+        """Runs the parameter-sweep stage (_run_parameter_sweep) for
+        whichever algorithm is CURRENTLY SELECTED in the combo, in the
+        background, and shows its ranking in a ParameterSweepDialog --
+        never touches self.worker/_pending_result/Commit on its own, same
+        as MotionCorrectionTab's own version of this button. The
+        algorithm is captured now (self._sweep_algorithm_key) rather than
+        re-read from the combo once the worker finishes, so switching
+        algorithms while the sweep is running can't mislabel its own
+        results."""
+        movie = self.state.active_data()
+        if movie is None:
+            QMessageBox.warning(self, "No data", "Load data on the Load tab first.")
+            return
+
+        self._sweep_algorithm_key = _ALGORITHM_KEYS[self.method_combo.currentText()]
+        self._disable_controls_for_background_job()
+        self._sweep_worker = run_worker(
+            self.busy_bar, "Sweeping parameters (grid warm start, then a one-at-a-time search)...",
+            _run_parameter_sweep, preview_slice(movie), self._sweep_algorithm_key,
+            on_success=self._on_sweep_finished, on_failure=self._on_sweep_failed,
+        )
+
+    def _on_sweep_finished(self, ranked: list[dict]) -> None:
+        self.busy_bar.stop("")
+        self._restore_controls_after_background_job()
+        dialog = ParameterSweepDialog(
+            ranked, _PIPELINE_LABELS[self._sweep_algorithm_key], parent=self,
+            metric_columns=DENOISING_METRIC_COLUMNS, render_metrics=denoising_metric_values,
+            score_description=(
+                "Score combines local-correlation gain and Ljung-Box pass rate (equal weight, each\n"
+                "normalized across these candidates); residual energy fraction is shown for "
+                "information only."
+            ),
+        )
+        if dialog.exec() and dialog.selected_candidate is not None:
+            widget_params = _sweep_params_to_widget_params(dialog.selected_candidate["params"])
+            self.restore_params(widget_params)
+            self.status_label.setText(
+                f"Adopted a parameter combination from the {_PIPELINE_LABELS[self._sweep_algorithm_key]} "
+                "sweep -- click Apply to run it."
+            )
+
+    def _on_sweep_failed(self, message: str) -> None:
+        self.busy_bar.stop("Sweep failed.")
+        self._restore_controls_after_background_job()
+        QMessageBox.critical(self, "Parameter sweep failed", message)
 
     @staticmethod
     def _temporal_margin(algorithm: str, kwargs: dict) -> int:
@@ -511,6 +720,7 @@ class DenoisingTab(StageTab):
             item.setToolTip("Not yet available for volumetric data." if volumetric else "")
         if volumetric and _ALGORITHM_KEYS[self.method_combo.currentText()] not in _DENOISE_FUNCS_3D:
             self.method_combo.setCurrentIndex(2)  # "Gaussian Filter"
+        self.sweep_btn.setEnabled(self._method_tools_available())
 
     def _volumetric_algorithm_and_kwargs(self) -> tuple[str, dict]:
         algorithm = _ALGORITHM_KEYS[self.method_combo.currentText()]

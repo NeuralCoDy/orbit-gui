@@ -2,7 +2,9 @@
 metrics in orbit.motion_metrics into a single composite score so that
 multiple candidates (different methods, or the same method with
 different parameters) can be ranked against each other, rather than
-read one at a time.
+read one at a time. The normalize/weight/sort mechanics this needs are
+generic (see orbit.candidate_ranking, shared with orbit.denoising_selection);
+this module only supplies motion correction's own score components.
 
 ``metrics`` throughout this module is the same dict orbitapp's
 _run_and_assess/_run_and_assess_3d already produce: mmd, mcm_before,
@@ -14,6 +16,8 @@ through unchanged by rank_candidates).
 from __future__ import annotations
 
 import numpy as np
+
+from .candidate_ranking import rank_candidates as _rank_candidates
 
 # Equal weight across the three metrics that measure registration
 # quality itself. ecc is deliberately not included here: it measures
@@ -68,56 +72,11 @@ def candidate_score_components(metrics: dict) -> dict:
     }
 
 
-def _minmax_normalize(values: list[float]) -> list[float]:
-    """Rescales to [0, 1] across the given values -- a constant 0.5 for
-    every value when they're all equal (including a single value), since
-    there is then no information to prefer one over another."""
-    lo, hi = min(values), max(values)
-    if hi - lo < 1e-12:
-        return [0.5] * len(values)
-    return [(v - lo) / (hi - lo) for v in values]
-
-
 def rank_candidates(candidates: list[dict], weights: dict | None = None) -> list[dict]:
-    """Ranks motion-correction candidates by a composite score.
-
-    Each candidate's score_components (see candidate_score_components)
-    are min-max normalized across just this candidate list -- the
-    question is always relative (which of these candidates is best for
-    this data), not calibrated against some universal threshold that
-    would in any case vary by modality, SNR, and motion severity.
-
-    ``weights`` defaults to DEFAULT_WEIGHTS; pass a dict to change which
-    components contribute (a component with weight 0, or left out
-    entirely when not in the dict, is still computed and reported in
-    score_components, just excluded from the score itself). The
-    composite score is the weighted average of the normalized
-    components, so it stays on roughly a [0, 1] scale regardless of how
-    many components are weighted in.
-
-    Returns a new list (candidates themselves are shallow-copied, not
-    mutated), sorted by score descending, each with "score_components",
-    "score", and a 1-based "rank" added -- every other key from the
-    input candidate (method, params, the registered movie itself, ...)
-    is carried through unchanged."""
-    if not candidates:
-        raise ValueError("rank_candidates requires at least one candidate")
-
-    weights = dict(DEFAULT_WEIGHTS) if weights is None else weights
-    active_weights = {key: w for key, w in weights.items() if w != 0}
-    if not active_weights:
-        raise ValueError("rank_candidates requires at least one nonzero weight")
-
-    components = [candidate_score_components(c) for c in candidates]
-    normalized = {key: _minmax_normalize([comp[key] for comp in components]) for key in active_weights}
-    weight_sum = sum(abs(w) for w in active_weights.values())
-
-    scored = []
-    for i, (candidate, comp) in enumerate(zip(candidates, components)):
-        score = sum(active_weights[key] * normalized[key][i] for key in active_weights) / weight_sum
-        scored.append({**candidate, "score_components": comp, "score": score})
-
-    scored.sort(key=lambda c: c["score"], reverse=True)
-    for rank, c in enumerate(scored, start=1):
-        c["rank"] = rank
-    return scored
+    """Ranks motion-correction candidates by a composite score -- see
+    orbit.candidate_ranking.rank_candidates for the full contract
+    (per-list min-max normalization, weighted average defaulting to
+    DEFAULT_WEIGHTS, "score"/"rank"/"score_components" added to a
+    shallow copy of each candidate, every other key carried through
+    unchanged)."""
+    return _rank_candidates(candidates, candidate_score_components, DEFAULT_WEIGHTS, weights)
