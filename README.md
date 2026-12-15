@@ -81,6 +81,26 @@ the first 5000 frames and processes the whole movie in chunks on commit.
 
 ## Changelog
 
+### 0.1.4
+
+- Motion Correction: "Compare Methods" runs rigid, patch-based and PatchWarp
+  registration on the preview and ranks them by their quality metrics.
+  "Sweep Parameters" searches the selected method's parameters and ranks the
+  results. Bin width and maximum deviation are now separate settings. The
+  report records which ranked candidate was adopted and its score.
+- Denoising: a parameter sweep for the selected method, ranked by the gain in
+  local correlation and by how white the residual is.
+- Lower peak memory: wavelet denoising, the Ljung-Box residual test, mask
+  thresholding and CNMF-E noise estimation now process the movie in blocks.
+  The residual preview movie is limited to its first 5000 frames, and stale
+  preview movies are released.
+- Fixes: the CPU usage display measured only the short time since the RAM
+  display last refreshed. Axis lengths whose largest prime factor appears more
+  than once (e.g. 59x59 = 3481) were not padded to a fast FFT size. 3D GraFT
+  now limits its native threads as 2D GraFT does.
+- Comments, docstrings and README rewritten in plain language, and the README
+  now describes every tab.
+
 ### 0.1.3
 
 - Source Extraction: the trace plot now redraws when a click replaces the ROI
