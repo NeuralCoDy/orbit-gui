@@ -22,10 +22,11 @@ def identify_transients(
     time_courses: np.ndarray, thresh_fcn=None, blur_radius: int = 2, min_duration: int = 6
 ) -> np.ndarray:
     """Identify candidate transients in each column (cell) of time_courses
-    (F, C). thresh_fcn: scalar threshold per cell's time course; points
+    (F, C). thresh_fcn: maps one cell's time course to a scalar threshold
+    (default: max(5 robust standard deviations, 95th percentile)); frames
     above it are candidate transient frames. blur_radius: candidate frames
-    are dilated by this many frames each direction before measuring
-    duration. min_duration: components shorter than this are discarded.
+    are dilated by this many frames in each direction. min_duration: runs
+    shorter than this many frames after dilation are discarded.
     Returns a boolean (F, C) array."""
     if thresh_fcn is None:
         thresh_fcn = default_thresh_fcn
@@ -55,7 +56,10 @@ def identify_transients(
 
 
 def _compute_one_active_shape(tc: np.ndarray, mov: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """mov: (Y, X, T) mini-movie. tc: length-T time course over that span."""
+    """mov: (Y, X, T) mini-movie. tc: length-T time course over that span.
+    Returns (shape, shape_corr, mean_image): the least-squares projection
+    of each pixel onto tc, each pixel's correlation with tc, and the mean
+    frame."""
     w_y, w_x, n_t = mov.shape
     mov_reshape = mov.reshape(w_y * w_x, n_t)
 
@@ -88,10 +92,15 @@ def compute_transient_info(
 ) -> list[dict]:
     """Identify transients and compute per-transient spatial shape info for
     a SeudoData object's chosen time-course struct (se._resolve_tc_struct).
-    Stores the result into that struct's 'transient_info' key and returns
-    it. If the struct already has a 'transient_info' with a classification,
-    that classification is preserved for transients whose time span didn't
-    change (resolved/unclassified when transients were split/merged)."""
+    Each transient spans its detected frames padded by t_pre before and
+    t_post after. Stores the result in the struct's 'transient_info' key and
+    returns it.
+
+    If the struct already has a 'transient_info', each cell keeps its
+    is_artifact flag, and each new transient takes the classification of
+    the one old transient it overlaps. A new transient that overlaps several
+    old ones keeps their classification only if they all agree, and is
+    unclassified (NaN) otherwise or if it overlaps none."""
     tc_struct = se._resolve_tc_struct(which_struct)
     profiles = se.profiles
     time_courses = np.asarray(tc_struct["tc"], dtype=float)

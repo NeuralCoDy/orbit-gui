@@ -1,10 +1,12 @@
-"""Generic composite-scoring/ranking shared by orbit.motion_selection and
-orbit.denoising_selection: each domain turns its own raw metrics into a
-few direction-corrected, comparable score components (its own
-candidate_score_components + DEFAULT_WEIGHTS), then this module ranks a
-candidate list by a weighted, per-list-normalized composite of those
-components -- the normalizing/weighting/sorting mechanics don't depend
-on what the components mean.
+"""Composite scoring and ranking shared by orbit.motion_selection and
+orbit.denoising_selection.
+
+Each of those modules turns its raw metrics into a few score components
+where higher is always better (its candidate_score_components and
+DEFAULT_WEIGHTS). This module then ranks a candidate list by a weighted
+average of those components after min-max rescaling each one across the
+list. The rescaling, weighting and sorting do not depend on what the
+components mean.
 """
 
 from __future__ import annotations
@@ -13,9 +15,9 @@ from typing import Callable
 
 
 def _minmax_normalize(values: list[float]) -> list[float]:
-    """Rescales to [0, 1] across the given values -- a constant 0.5 for
-    every value when they're all equal (including a single value), since
-    there is then no information to prefer one over another."""
+    """Min-max rescales the values to [0, 1]. Returns 0.5 for every value
+    when they are all equal (including a single value), since then there is
+    nothing to prefer one over another."""
     lo, hi = min(values), max(values)
     if hi - lo < 1e-12:
         return [0.5] * len(values)
@@ -29,25 +31,22 @@ def rank_candidates(
     """Ranks ``candidates`` (each a dict of metrics, e.g. one algorithm
     or parameter combination's run) by a composite score.
 
-    ``score_components(candidate)`` maps each candidate to its own dict
-    of named, direction-corrected quantities (higher is always better)
-    -- these get min-max normalized across just this candidate list,
-    since the question is always relative (which of these candidates is
-    best for this data), not calibrated against some universal
-    threshold that would in any case vary by dataset.
+    ``score_components(candidate)`` maps each candidate to a dict of named
+    quantities where higher is always better. Each quantity is min-max
+    rescaled to [0, 1] across this candidate list only. The question is
+    always which of these candidates is best for this data, so there is no
+    fixed threshold to calibrate against (it would vary by dataset anyway).
 
-    ``weights`` defaults to ``default_weights``; pass a dict to change
-    which components contribute (a component with weight 0, or left out
-    entirely, is still computed and reported in score_components, just
-    excluded from the score itself). The composite score is the
-    weighted average of the normalized components, so it stays on
-    roughly a [0, 1] scale regardless of how many components are
-    weighted in.
+    ``weights`` defaults to ``default_weights``. Pass a dict to change which
+    components contribute. A component with weight 0, or left out, is still
+    computed and reported in "score_components" but does not enter the
+    score. The score is the weighted average of the rescaled components
+    (divided by the sum of absolute weights), so it stays near [0, 1] no
+    matter how many components are weighted.
 
-    Returns a new list (candidates themselves are shallow-copied, not
-    mutated), sorted by score descending, each with "score_components",
-    "score", and a 1-based "rank" added -- every other key from the
-    input candidate is carried through unchanged."""
+    Returns a new list sorted by score, highest first. Each entry is a
+    shallow copy of the input candidate (the input is not modified) with
+    "score_components", "score" and a 1-based "rank" added."""
     if not candidates:
         raise ValueError("rank_candidates requires at least one candidate")
 

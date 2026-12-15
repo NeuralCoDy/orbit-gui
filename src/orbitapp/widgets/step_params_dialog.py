@@ -1,11 +1,10 @@
-"""Read-only popup showing one committed pipeline step's recorded
-parameters -- opened by clicking that step's box in the header's
-pipeline diagram (see widgets/header_bar.py's _StepBox/_PipelineDiagram).
+"""Read-only popup showing the recorded parameters of one committed pipeline step. Opened
+by clicking that step's box in the header's pipeline diagram (see header_bar.py's
+_StepBox and _PipelineDiagram).
 
-Deliberately separate from ParametersDialog (widgets/parameters_dialog.py):
-that one holds LIVE, editable widgets for a stage tab's own not-yet-run
-settings; this one is a plain, immutable snapshot of what a step
-already committed with, so it has no editable widgets at all.
+This is separate from ParametersDialog (parameters_dialog.py), which holds editable
+widgets for settings a stage tab has not run yet. This dialog only displays the values a
+step was committed with.
 """
 
 from __future__ import annotations
@@ -14,9 +13,8 @@ from PySide6.QtWidgets import QDialog, QFormLayout, QLabel, QPushButton, QVBoxLa
 
 
 def _format_value(value: object) -> str:
-    """Plain-text (not LaTeX-escaped, unlike report.py's own
-    _format_value) rendering of one parameter value -- floats get a
-    reasonable fixed precision instead of Python's full repr."""
+    """Plain-text rendering of one parameter value. Unlike report.py's _format_value, it does
+    not escape LaTeX. Floats are shown with 4 significant digits instead of the full repr."""
     if isinstance(value, bool):
         return str(value)
     if isinstance(value, float):

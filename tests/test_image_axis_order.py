@@ -1,11 +1,8 @@
-"""Regression check for the pyqtgraph image axis-order assumption that
-SourceExtractionTab's click-to-pixel mapping depends on. orbit-gui never
-calls pg.setConfigOptions(imageAxisOrder=...), so it stays at pyqtgraph's
-default ('col-major'): array axis 0 maps to the image item's local
-x-coordinate, axis 1 to y. Getting this backwards (e.g. by copying
-roiapp's own click-mapping code, which explicitly sets
-imageAxisOrder="row-major") would silently misalign every click -- see
-SourceExtractionTab._on_scene_clicked's comment.
+"""Regression check for pyqtgraph's default image axis order ('col-major'): array axis 0
+maps to the image item's local x-coordinate and axis 1 to y. orbit-gui never calls
+pg.setConfigOptions(imageAxisOrder=...) itself, but other widgets can change the setting
+(see orbitapp.widgets.image_coords, which handles both orders). Getting the mapping
+backwards would misalign every click on an image.
 """
 
 import numpy as np
@@ -19,14 +16,11 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 def test_default_image_axis_order_maps_array_axis0_to_x():
     QApplication.instance() or QApplication([])
-    # Pinned explicitly rather than relying on nothing else in this
-    # process having touched it -- any earlier-run test that constructs
-    # a MovieSliderWidget (LoadTab, MainWindow, ...) silently flips this
-    # *global* pyqtgraph config for the rest of the process (see
-    # orbitapp.widgets.image_coords's docstring), which would otherwise
-    # make this test's outcome depend on test collection order. "col-major"
-    # is genuinely pyqtgraph's own default -- this isn't testing something
-    # different, just making that fact immune to ambient state.
+    # Set explicitly because any earlier test that constructs a MovieSliderWidget (LoadTab,
+    # MainWindow, ...) changes this global pyqtgraph setting for the rest of the process
+    # (see orbitapp.widgets.image_coords's docstring). Without this line, the result
+    # would depend on test order. "col-major" is pyqtgraph's default, so this still tests
+    # the default behavior.
     pg.setConfigOptions(imageAxisOrder="col-major")
     image_item = pg.ImageItem()
     image_item.setImage(np.zeros((40, 60)))

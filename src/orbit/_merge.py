@@ -1,11 +1,13 @@
-"""Shared union-find merge-by-overlap-and-correlation logic: reused by
-cnmf.merge_overlapping_components (2D CNMF/CNMF-E) and
-roi_extraction_graft_3d._merge_overlapping_masks_3d (volumetric GraFT),
-both of which need to combine duplicate/split components discovered
-independently (e.g. across overlapping patches) using the exact same
-criterion -- spatial overlap alone isn't enough (two genuinely separate
-but touching/adjacent cells would also overlap), so a merge additionally
-requires the pair's measured traces to be highly correlated.
+"""Shared logic that merges components by spatial overlap and trace
+correlation, using union-find (a structure that tracks which items belong
+to the same group as pairs are joined).
+
+Used by cnmf.merge_overlapping_components (2D CNMF/CNMF-E) and
+roi_extraction_graft_3d._merge_overlapping_masks_3d (volumetric GraFT).
+Both combine duplicate or split components found separately (for example
+in overlapping patches) with the same criterion. Overlap alone is not
+enough because two separate cells that touch also overlap, so a merge also
+requires the pair's traces to be highly correlated.
 """
 
 from __future__ import annotations
@@ -14,13 +16,15 @@ import numpy as np
 
 
 def find_merge_groups(masks: list[np.ndarray], traces: list[np.ndarray], merge_thresh: float) -> list[list[int]]:
-    """Groups indices 0..len(masks) by transitive overlap+correlation --
-    each returned group (in no particular order) is one final merged
-    component; a singleton group means that component merged with
-    nothing. ``masks`` must already be boolean -- 2D CNMF's continuous-
-    valued footprints need their own `> 0` thresholding first (done at
-    the call site, not here, since a footprint and a mask aren't the
-    same kind of array to every caller)."""
+    """Groups indices 0..len(masks)-1 so that any chain of overlapping,
+    correlated pairs ends up in one group.
+
+    Two components are joined when their masks overlap and their trace
+    correlation is at least ``merge_thresh``. Each returned group (in no
+    particular order) is one final merged component, and a group of one
+    means that component merged with nothing. ``masks`` must already be
+    boolean. 2D CNMF thresholds its continuous-valued footprints at ``> 0``
+    at the call site, because not every caller passes footprints."""
     n = len(masks)
     parent = list(range(n))
 

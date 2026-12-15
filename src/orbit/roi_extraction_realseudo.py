@@ -1,17 +1,17 @@
-"""Real-SEUDO source extraction: streams a movie through
-orbit.seudo.streaming.realSEUDOfit one frame at a time, discovering and
-promoting new cells as their activity is detected, rather than requiring a
-whole-movie decomposition (PCA-ICA) or a fixed initial guess refined via
-alternating updates (CNMF/CNMF-E) or a global sparse dictionary fit
-(GraFT). See orbit.seudo.streaming's own module docstring for the
-algorithm and its extensive real-data-tuning notes.
+"""Real-SEUDO source extraction. Streams a movie through
+orbit.seudo.streaming.realSEUDOfit one frame at a time, finding and adding
+new cells as their activity is detected. The other methods instead need a
+whole-movie decomposition (PCA-ICA), an initial guess refined by
+alternating updates (CNMF/CNMF-E), or a global sparse dictionary fit
+(GraFT). See orbit.seudo.streaming's module docstring for the algorithm
+and its notes on tuning to real data.
 
-Unlike every other Source Extraction method in this app, this one is
-memmap-safe by construction with no special casing needed: it reads and
-fits exactly one frame at a time (`movie[:, :, t]`), so a numpy.memmap
-movie never needs a preview cap (PCA-ICA) or a separate patch-based mode
-(CNMF/CNMF-E/GraFT) to stay bounded in memory -- there simply isn't a
-"whole movie in RAM" step to avoid here.
+Unlike the other Source Extraction methods, this one needs no special
+handling for memmap input. It reads and fits one frame at a time
+(`movie[:, :, t]`), so a numpy.memmap movie needs neither a preview cap
+(PCA-ICA) nor a patch-based mode (CNMF/CNMF-E/GraFT) to keep memory
+bounded. The final traces are read one mask at a time with
+masked_mean_trace.
 """
 
 from __future__ import annotations
@@ -27,9 +27,9 @@ from .seudo.streaming import DetectionParams, FitParams, PromotionParams, Stream
 @dataclass
 class RealSeudoResult:
     masks: list[np.ndarray]  # each (H, W) bool
-    traces: list[np.ndarray]  # each (T,) float, masked-mean of the fluorescence movie (matches every other
-    # extraction method's trace convention -- NOT the SEUDO-fitted activity coefficient, which is an internal
-    # detail of the discovery process rather than something stored per-ROI in this first pass)
+    traces: list[np.ndarray]  # each (T,) float, the mean of the movie over the mask (as for every other
+    # extraction method). Not the SEUDO-fitted activity coefficient, which is internal to cell discovery and is
+    # not stored per ROI.
 
 
 def real_seudo_source_extraction(
@@ -49,27 +49,25 @@ def real_seudo_source_extraction(
     eq9_merge_threshold: float = 0.2,
     progress_callback=None,
 ) -> RealSeudoResult:
-    """Runs realSEUDOfit across every frame of ``movie`` in order, starting
-    from no prior knowledge of cell locations, then builds boolean masks
-    from the final discovered profiles (thresholded the same way CNMF/
-    GraFT's own continuous-valued footprints are, ``> 0``) and measured
-    (masked-mean) traces from them.
+    """Runs realSEUDOfit on every frame of ``movie`` in order, starting
+    with no known cells. Then builds boolean masks from the final cell
+    profiles (profile > 0) and traces as the mean of the movie over each
+    mask.
 
-    Defaults are the source project's own real-data-tuned values (see
-    orbit.seudo.streaming's module docstring and its source repo's
-    run_realseudo_full_movie.py) for the parameters exposed here -- a
-    curated subset of FitParams/DetectionParams/PromotionParams' full set,
-    matching this app's own "expose the impactful subset" convention (see
-    e.g. cnmf_e_source_extraction's ring-model parameters). eq8_merge_
-    threshold/eq9_merge_threshold=0.2 (not the paper's own 0.75) is
-    required, not optional, given known-cell exclusion is unconditionally
-    off (see streaming.py's own DetectionParams docstring) -- confirmed on
-    real data that 0.75 here lets a rejected candidate re-spawn on top of
-    an already-known cell every frame with nothing to catch it, an
-    unbounded "cell" count (200+ on a 10,000-frame real recording) with
-    per-frame cost climbing right along with it. ``progress_callback``, if
-    given, is called as progress_callback(frames_done, total_frames) once
-    per frame."""
+    The defaults are the source project's values tuned on real data (see
+    orbit.seudo.streaming's module docstring and the source repo's
+    run_realseudo_full_movie.py). Only the parameters with the most effect
+    are exposed here, a subset of FitParams, DetectionParams and
+    PromotionParams, as with other methods (e.g.
+    cnmf_e_source_extraction's ring-model parameters).
+    eq8_merge_threshold and eq9_merge_threshold must stay at 0.2 (not the
+    paper's 0.75) because known-cell exclusion is always off (see
+    streaming.py's DetectionParams docstring). On real data, 0.75 let a
+    rejected candidate reappear on top of a known cell every frame. The
+    cell count then grew without bound (over 200 on a 10,000-frame
+    recording), and the per-frame cost grew with it. ``progress_callback``,
+    if given, is called as progress_callback(frames_done, total_frames)
+    once per frame."""
     height, width, n_frames = movie.shape
     fit = FitParams(
         sigma2=sigma2, lambda_blob=lambda_blob, blob_radius=blob_radius,

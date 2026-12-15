@@ -20,8 +20,8 @@ def test_denoise_gaussian_3d_temporal_only_reduces_noise_and_preserves_shape():
 
 
 def test_denoise_gaussian_3d_temporal_only_does_not_blur_across_voxels():
-    # Two voxels with very different, noise-free constant traces --
-    # temporal-only smoothing (spatial_sigma=0) must not average them.
+    # Two voxels with very different, noise-free constant traces. Temporal-only smoothing
+    # (spatial_sigma=0) must not average them.
     movie = np.zeros((20, 2, 1, 1))
     movie[:, 0, 0, 0] = 1.0
     movie[:, 1, 0, 0] = 100.0
@@ -72,10 +72,9 @@ def test_denoise_median_3d_removes_salt_and_pepper_spikes():
 
 
 def test_denoise_median_3d_time_window_one_is_spatial_only():
-    # time_window=1 means no temporal reach -- a single-frame spike gets
-    # removed as a spatial outlier within its own frame, but neighboring
-    # frames are left completely untouched (only that frame's own
-    # neighborhood is ever considered).
+    # time_window=1 means the filter uses only the current frame. A single-frame spike is
+    # removed as a spatial outlier within its own frame, and neighboring frames are left
+    # unchanged.
     movie = np.full((3, 9, 9, 9), 5.0)
     movie[1, 4, 4, 4] = 1000.0
 

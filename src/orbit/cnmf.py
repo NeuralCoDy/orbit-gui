@@ -1,13 +1,15 @@
 """CNMF source extraction (Pnevmatikakis et al. 2016), ported from CaImAn's
-cnmf/spatial.py + temporal.py + merging.py as a compact, single-patch
-pipeline: greedy init (cnmf_init.py) followed by alternating spatial/
-temporal updates -- both regularized least-squares solves -- with AR(1)
-OASIS deconvolution (cnmf_deconvolution.py) folded into the temporal step,
-finishing with a correlation-based merge of duplicate/split components.
-Deliberately skips CaImAn's own patch/memmap machinery, which this app's
-scale doesn't need -- patch_cnmf_source_extraction below is this app's own,
-much simpler patch wrapper (runs cnmf_source_extraction per patch, in
-parallel worker processes, then merges).
+cnmf/spatial.py, temporal.py and merging.py as a compact single-patch
+pipeline. It starts from a greedy initialization (cnmf_init.py), then
+alternates spatial and temporal updates (both constrained least-squares
+solves). AR(1) OASIS deconvolution (cnmf_deconvolution.py) is part of the
+temporal step, and components that overlap and have correlated traces are
+merged.
+
+CaImAn's own patch and memmap machinery is not ported because this app
+does not need it at its scale. patch_cnmf_source_extraction below is a
+much simpler patch wrapper: it runs cnmf_source_extraction on each patch
+in parallel worker processes, then merges the results.
 """
 
 from __future__ import annotations
@@ -29,25 +31,26 @@ from ._patches import make_patches_2d
 from .cnmf_deconvolution import constrained_oasis_ar1, estimate_ar1_coefficient, estimate_noise_std
 from .cnmf_init import estimate_background, greedy_roi_init
 
-# Patches run in separate processes (not threads): a patch's own OASIS
-# step is pure-Python/GIL-bound, so threads wouldn't overlap it. Capped
-# at a small constant, not the machine's own core count, to avoid
-# oversubscribing against each patch's own BLAS-threaded solves -- see
-# _single_threaded_blas_for_children below for the measured impact.
+# Patches run in separate processes instead of threads, because much of a
+# patch's work is Python code that holds the GIL (Python's global
+# interpreter lock), so threads would not run it in parallel. The count is
+# a small constant instead of the core count, to avoid oversubscribing the
+# cores with each patch's BLAS-threaded solves (see
+# _single_threaded_blas_for_children below for the measured effect).
 _DEFAULT_MAX_WORKERS = 4
 
-# spawn, not fork (the POSIX default): this runs inside a PySide6 GUI
-# with its own background threads, and forking a multi-threaded process
-# risks the child deadlocking on a lock held elsewhere at fork time.
+# spawn, not fork (the POSIX default). This runs inside a PySide6 GUI with
+# background threads, and a child forked from a multi-threaded process can
+# deadlock on a lock another thread held at fork time.
 _MP_CONTEXT = multiprocessing.get_context("spawn")
 
 
 @dataclass
 class CNMFResult:
     masks: list[np.ndarray]  # each (H, W) bool
-    traces: list[np.ndarray]  # each (T,) float, plain masked-mean of the fluorescence movie (matches every other
-    # extraction method's trace convention -- NOT the OASIS-denoised "c" reconstruction, which is a model fit
-    # rather than the measured signal; see spike_traces below for the deconvolution output)
+    traces: list[np.ndarray]  # each (T,) float, the mean of the movie over the mask (as for every other
+    # extraction method). Not the OASIS-denoised "c" reconstruction, which is a model fit, not the measured
+    # signal. See spike_traces below for the deconvolution output.
     spike_traces: list[np.ndarray]  # each (T,) float, deconvolved spikes (OASIS "s")
 
 
@@ -63,23 +66,24 @@ def update_spatial_components(
     movie: np.ndarray, footprints: np.ndarray, traces: np.ndarray, background_temporal: np.ndarray,
     search_radius: float = 10.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Per-pixel nonnegative least squares: each pixel's timeseries is
-    regressed against the traces of every component whose search disk
-    covers it, plus the (always-candidate) background -- CaImAn's own
-    spatial update restricts candidates the same way, both for speed and
-    to keep footprints spatially local. Only the union of components'
-    search disks is scanned, not the whole frame.
+    """Per-pixel nonnegative least squares (NNLS). Each pixel's time
+    series is regressed on the traces of every component whose search
+    disk (radius ``search_radius`` around its centroid) covers the pixel,
+    plus the background traces. CaImAn's spatial update limits the
+    candidates the same way, for speed and to keep footprints local. Only
+    the bounding box of the search disks is scanned, and pixels outside
+    every disk are skipped. Returns (new footprints, new spatial
+    background).
 
-    Pixels are grouped by their exact candidate set (nearby pixels
-    usually share one -- the set only changes where a pixel crosses a
-    search-disk boundary) and each group's NNLS solves are batched into
-    one call to ``graft.solvers.solve_nonneg_qp_batch`` (pygraft-gui's
-    own native accelerator), which factors the group's shared Gram
-    matrix once and solves every pixel in the group in parallel, rather
-    than scipy.optimize.nnls's from-scratch solve per pixel.
-    ``min_x ||Ax-b||^2 s.t. x>=0`` is equivalent to solve_nonneg_qp_batch's
-    ``min_x x'Hx - c'x`` with ``H=A'A``, ``c=2*A'b`` (see tests for the
-    numerical check against scipy.optimize.nnls)."""
+    Pixels are grouped by their exact set of candidate components (nearby
+    pixels usually share one, since the set changes only at a disk edge).
+    Each group's NNLS problems are solved in one call to
+    ``graft.solvers.solve_nonneg_qp_batch`` (pygraft-gui's native
+    accelerator), which factors the group's shared Gram matrix once and
+    solves all its pixels in parallel, instead of one scipy.optimize.nnls
+    call per pixel. ``min_x ||Ax-b||^2 s.t. x>=0`` is equivalent to
+    solve_nonneg_qp_batch's ``min_x x'Hx - c'x`` with ``H=A'A`` and
+    ``c=2*A'b`` (the tests check this against scipy.optimize.nnls)."""
     height, width, _n_frames = movie.shape
     n_background = len(background_temporal)
     n_components = len(footprints)
@@ -100,12 +104,10 @@ def update_spatial_components(
     within = (row_dist2[:, None, :] + col_dist2[None, :, :]) <= search_radius**2  # (n_rows, n_cols, K)
     n_rows_scanned, n_cols_scanned = within.shape[:2]
     within_flat = np.ascontiguousarray(within.reshape(-1, n_components))
-    # np.unique(..., axis=0) sorts rows via a generic (slow) per-element
-    # comparator; viewing each row as one opaque `void` value first lets
-    # it use a plain, much faster 1D sort instead -- confirmed ~20x
-    # faster than axis=0 for this grouping, which otherwise dominated
-    # this function's own runtime (the actual batched solves below are
-    # comparatively fast).
+    # np.unique(..., axis=0) sorts rows with a slow generic comparison.
+    # Viewing each row as one `void` value lets it use a much faster 1D
+    # sort instead (about 20x faster here). Without this, the grouping took
+    # most of this function's run time, more than the batched solves below.
     row_keys = within_flat.view(np.dtype((np.void, within_flat.dtype.itemsize * n_components))).ravel()
     _unique_keys, inverse = np.unique(row_keys, return_inverse=True)
     inverse = inverse.reshape(n_rows_scanned, n_cols_scanned)
@@ -120,7 +122,7 @@ def update_spatial_components(
         abs_rows, abs_cols = rows[local_rows], cols[local_cols]
 
         design = np.vstack([traces[candidates], background_temporal]).T  # (T, n_candidates + n_bg)
-        gram = design.T @ design  # (n_candidates + n_bg, n_candidates + n_bg), shared across this group
+        gram = design.T @ design  # (n_candidates + n_bg, n_candidates + n_bg), shared by the whole group
         pixel_traces = movie[abs_rows, abs_cols, :]  # (n_pixels_in_group, T)
         linear_term = 2 * (pixel_traces @ design)  # (n_pixels_in_group, n_candidates + n_bg)
         coeffs = graft_solvers.solve_nonneg_qp_batch(gram, linear_term)
@@ -136,21 +138,22 @@ def update_temporal_components(
     movie: np.ndarray, footprints: np.ndarray, traces: np.ndarray, background_spatial: np.ndarray,
     background_temporal: np.ndarray, g_list: list[float], noise_stds: list[float],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """HALS (block coordinate descent): each component's trace is re-fit
-    against the movie with every OTHER component's and the background's
-    current contribution subtracted out, then denoised via constrained
-    OASIS AR(1) deconvolution. Returns (C, S, updated background trace).
+    """HALS (hierarchical alternating least squares, a block coordinate
+    descent). Each component's trace is refit to the movie after
+    subtracting the current contributions of every other component and
+    the background, then denoised with constrained OASIS AR(1)
+    deconvolution. Components are updated in order, and each uses the
+    already-updated traces of earlier ones. After the loop, the background
+    traces are refit by least squares and clipped at 0. Returns (C, S,
+    background traces).
 
-    Maintains the "sufficient statistics" A^T @ residual (K, T) --
-    standard HALS/NMF practice -- rather than the full (P, T) residual
-    against the movie: profiling showed materializing a fresh (P, T)
-    array per component (either via a full re-multiply or an outer
-    product update) was the dominant cost of a CNMF run, since P = H*W
-    is typically >>K. The per-component update here is an outer product
-    of two size-K/size-T vectors instead, using the small (K, K) Gram
-    matrix AtA computed once up front. Verified numerically equivalent
-    to the direct from-scratch version to floating-point precision (see
-    tests)."""
+    Keeps the projected residual A^T @ residual (K, T), as is standard for
+    HALS/NMF, instead of the full (P, T) residual. Building a new (P, T)
+    array per component was the largest cost of a CNMF run, since
+    P = H*W is usually much larger than K. Here each component's update is
+    an outer product of a length-K and a length-T vector, using the small
+    (K, K) Gram matrix AtA computed once. The tests check that this matches
+    the direct computation to floating-point precision."""
     height, width, n_frames = movie.shape
     n_components = len(footprints)
     y_flat = movie.reshape(-1, n_frames)
@@ -175,16 +178,17 @@ def update_temporal_components(
         at_residual -= np.outer(AtA[:, k], c_k - c_updated[k])
         new_c[k] = c_k
         new_s[k] = s_k
-        c_updated[k] = c_k  # Gauss-Seidel: later components see this update immediately
+        c_updated[k] = c_k  # Gauss-Seidel: later components use this update immediately
 
     residual_no_bg = y_flat - spatial_flat @ c_updated
     if background_flat.shape[1] > 0:
-        # Normal equations, not lstsq: background_flat is (P, n_bg) with
-        # P=H*W >> n_bg (typically 1), so solving the tiny (n_bg, n_bg)
-        # Gram system directly is the same least-squares answer as
-        # lstsq's general SVD-based solve (see tests) but 5-14x faster
-        # at realistic frame sizes, since it skips a P-sized
-        # factorization. Ridge term guards a near-singular Gram matrix.
+        # Normal equations instead of lstsq. background_flat is (P, n_bg)
+        # with P = H*W much larger than n_bg (typically 1), so solving the
+        # small (n_bg, n_bg) Gram system gives the same least-squares
+        # answer as lstsq's SVD-based solve (see tests) and is 5-14x faster
+        # at realistic frame sizes, since it avoids factoring a P-row
+        # matrix. The small ridge term protects against a near-singular
+        # Gram matrix.
         gram = background_flat.T @ background_flat  # (n_bg, n_bg)
         rhs = background_flat.T @ residual_no_bg  # (n_bg, T)
         jitter = 1e-10 * np.trace(gram) / max(gram.shape[0], 1)
@@ -199,11 +203,12 @@ def merge_overlapping_components(
     footprints: np.ndarray, traces: np.ndarray, spike_traces: np.ndarray, g_list: list[float],
     merge_thresh: float = 0.8,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[float]]:
-    """Groups components wherever footprints overlap AND traces are
-    highly correlated (CaImAn's own merge criterion needs both -- see
-    _merge.find_merge_groups, shared with volumetric GraFT's own merge
-    step), then collapses each group into one footprint-weighted-mean
-    trace, re-deconvolved via OASIS."""
+    """Groups components whose footprints overlap and whose traces are
+    highly correlated (CaImAn's merge criterion requires both, see
+    _merge.find_merge_groups). Each group becomes one component: the
+    footprints are summed, and the traces are averaged with weights
+    proportional to each footprint's sum, then deconvolved again with
+    OASIS."""
     groups = find_merge_groups([f > 0 for f in footprints], traces, merge_thresh)
 
     merged_footprints, merged_traces, merged_spikes, merged_g = [], [], [], []
@@ -231,14 +236,11 @@ def merge_overlapping_components(
 
 
 def _finalize_result(movie: np.ndarray, footprints: np.ndarray, spike_traces: np.ndarray) -> CNMFResult:
-    """Boolean masks + measured (masked-mean) traces from final
-    footprints -- shared by the single-patch and patch-based entry
-    points below, since both need this identical last step. The ROI's
-    *primary* trace is the measured signal (masked-mean of the movie
-    itself, e.g. dF/F if the movie was normalized upstream), not the
-    OASIS-denoised model reconstruction -- that's still available via
-    spike_traces' deconvolution, just not what callers see as "the
-    trace"."""
+    """Boolean masks (footprint > 0) and measured traces from the final
+    footprints. The last step of both the single-patch and patch-based
+    entry points below. Each trace is the mean of the movie over the mask
+    (e.g. dF/F if the movie was normalized earlier), not the OASIS model
+    reconstruction. The deconvolved spikes are kept in spike_traces."""
     masks = [f > 0 for f in footprints]
     traces = [masked_mean_trace(movie, mask) for mask in masks]
     return CNMFResult(masks=masks, traces=traces, spike_traces=list(spike_traces))
@@ -254,22 +256,22 @@ def cnmf_source_extraction(
     merge_thresh: float = 0.8,
     n_iterations: int = 2,
 ) -> CNMFResult:
-    """Full pipeline: greedy init -> [spatial update -> threshold ->
-    temporal update (+ OASIS) -> merge] x n_iterations -> final masks.
-    See patch_cnmf_source_extraction for a version that splits a large
-    field of view into patches first, for the frames/movies where this
-    whole-FOV version doesn't scale well."""
+    """Full pipeline: greedy init, then ``n_iterations`` rounds of
+    [spatial update -> footprint threshold -> temporal update (with OASIS)
+    -> merge], then final masks. The merge is skipped in the last round.
+    See patch_cnmf_source_extraction for a version that first splits a
+    large field of view into patches, for movies where this whole-FOV
+    version does not scale well."""
     footprints, traces = greedy_roi_init(movie, n_components, gauss_sigma, init_radius)
     height, width, _n_frames = movie.shape
-    # reshape+matmul instead of einsum("khw,kt->hwt", ...) -- identical
-    # math, but einsum doesn't recognize this as a plain matrix product
-    # and falls back to a slow generic loop instead of BLAS (>50x slower
-    # at realistic movie sizes).
+    # reshape + matmul instead of einsum("khw,kt->hwt", ...). The math is
+    # the same, but einsum does not treat this as a plain matrix product
+    # and uses a slow generic loop instead of BLAS (over 50x slower at
+    # realistic movie sizes).
     recon = (footprints.reshape(n_components, -1).T @ traces).reshape(height, width, -1)
     residual = movie - recon
-    # residual isn't read again after this call, so estimate_background is
-    # allowed to clip it in place -- avoids a second full-(H, W, T) clipped
-    # copy on top of the one `movie - recon` already allocated above.
+    # residual is not used again, so it is clipped in place. This avoids a
+    # second full (H, W, T) array on top of the one `movie - recon` made.
     np.clip(residual, 0, None, out=residual)
     background_spatial, background_temporal = estimate_background(residual, n_background_components)
 
@@ -299,20 +301,18 @@ _BLAS_THREAD_ENV_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THR
 
 @contextmanager
 def _single_threaded_blas_for_children():
-    """Pins BLAS thread-count env vars to 1 in this process for spawned
-    workers to inherit (spawn copies os.environ at spawn time), restored
-    on exit so this process's own BLAS calls aren't affected. Without
-    this, each (already process-parallel) worker also fans its NNLS/NMF
-    solves out across every core via OpenBLAS's own threading --
-    measured 4 workers running patches ~5x SLOWER than 1, not just
-    failing to speed up, from that oversubscription.
+    """Sets the BLAS thread-count environment variables to 1 in this
+    process so spawned workers inherit them (spawn copies os.environ when
+    a worker starts), and restores them on exit so this process's own
+    BLAS calls are not affected. Without this, each worker also spreads
+    its solves across every core with OpenBLAS threading. With that
+    oversubscription, 4 workers ran patches about 5x slower than 1.
 
-    A ProcessPoolExecutor `initializer` doesn't work here: resolving a
-    pickled reference to it re-imports this module (and numpy) in the
-    child BEFORE the initializer body runs, by which point OpenBLAS's
-    thread pool is already sized -- setting the env var here, in the
-    parent before any worker spawns, is the earliest point that
-    actually works."""
+    A ProcessPoolExecutor ``initializer`` does not work here. Loading the
+    pickled reference to it imports this module (and numpy) in the child
+    before the initializer runs, and by then OpenBLAS has already sized
+    its thread pool. Setting the variables in the parent before any worker
+    starts is the earliest point that works."""
     previous = {var: os.environ.get(var) for var in _BLAS_THREAD_ENV_VARS}
     for var in _BLAS_THREAD_ENV_VARS:
         os.environ[var] = "1"
@@ -327,8 +327,9 @@ def _single_threaded_blas_for_children():
 
 
 def _run_patch(movie_patch: np.ndarray, n_components_per_patch: int, merge_thresh: float, cnmf_kwargs: dict) -> CNMFResult:
-    """Module-level (rather than a closure) so ProcessPoolExecutor can
-    pickle a reference to it for each worker process."""
+    """Runs cnmf_source_extraction on one patch. Defined at module level
+    (not as a closure) so ProcessPoolExecutor can pickle a reference to it
+    for each worker process."""
     return cnmf_source_extraction(
         movie_patch, n_components=n_components_per_patch, merge_thresh=merge_thresh, **cnmf_kwargs
     )
@@ -345,31 +346,30 @@ def _run_patches_and_merge(
     max_workers: int | None,
     patch_kwargs: dict,
 ) -> CNMFResult:
-    """Shared patch-orchestration core for patch_cnmf_source_extraction
-    below and cnmf_e.patch_cnmf_e_source_extraction: splits the field of
-    view into overlapping patches, runs ``per_patch_fn`` (a module-level,
-    ProcessPoolExecutor-picklable per-patch entry point -- see _run_patch/
-    cnmf_e._run_patch_e) on each in its own worker process, re-embeds
-    each patch's locally-indexed components into full-FOV-sized
-    footprints, and merges components found in more than one patch's
-    overlap region via merge_overlapping_components -- the same logic a
-    single-patch run already uses to resolve split/duplicate components.
+    """Shared patch logic for patch_cnmf_source_extraction below and
+    cnmf_e.patch_cnmf_e_source_extraction. Splits the field of view into
+    overlapping patches and runs ``per_patch_fn`` on each in a worker
+    process. ``per_patch_fn`` must be a module-level function so it can be
+    pickled (see _run_patch, cnmf_e._run_patch_e). Each patch's masks are
+    placed into full-frame footprints, and components found in more than
+    one patch's overlap are merged with merge_overlapping_components, the
+    same step a single-patch run uses for split or duplicate components.
 
-    Patching exists because several of a single-patch run's costs scale
-    with the *whole frame* regardless of how many components are
-    actually in it (background estimation, the initial reconstruction,
-    the spatial-update scan region) -- restricting each run to a patch
-    keeps those bounded by patch_size instead of the full (H, W).
-    ``patch_kwargs`` are forwarded to every patch's ``per_patch_fn`` call
-    (gauss_sigma, init_radius, search_radius, n_iterations, ... or, for
-    CNMF-E, also the ring-model parameters). progress_callback, if
-    given, is called as progress_callback(patches_done, total_patches)
-    once per patch, in patch order, as each patch's result becomes
-    available (patches themselves may finish out of order across worker
-    processes). max_workers caps how many patches run concurrently --
-    None falls back to min(_DEFAULT_MAX_WORKERS, available_cpu_count(),
-    len(patches)); see _DEFAULT_MAX_WORKERS' comment for why that stays
-    a small constant rather than just the machine's own core count."""
+    Patches are used because several costs of a single-patch run grow with
+    the whole frame, whatever the number of components (background
+    estimation, the initial reconstruction, the spatial-update scan
+    region). Running on patches keeps those set by patch_size instead of
+    the full (H, W).
+
+    ``patch_kwargs`` are passed to every ``per_patch_fn`` call
+    (gauss_sigma, init_radius, search_radius, n_iterations, ..., plus the
+    ring-model parameters for CNMF-E). ``progress_callback``, if given, is
+    called as progress_callback(patches_done, total_patches) once per
+    patch, in patch order, as results are collected (workers may finish
+    out of order). ``max_workers`` caps how many patches run at once.
+    None means min(_DEFAULT_MAX_WORKERS, available_cpu_count(),
+    len(patches)). See the _DEFAULT_MAX_WORKERS comment for why it is a
+    small constant instead of the core count."""
     height, width, _n_frames = movie.shape
     patches = make_patches_2d(height, width, patch_size, overlap)
     workers = max_workers if max_workers is not None else min(_DEFAULT_MAX_WORKERS, available_cpu_count(), len(patches))
@@ -413,9 +413,9 @@ def patch_cnmf_source_extraction(
     max_workers: int | None = _DEFAULT_MAX_WORKERS,
     **cnmf_kwargs,
 ) -> CNMFResult:
-    """Runs cnmf_source_extraction independently on overlapping spatial
-    patches instead of the whole field of view at once -- see
-    _run_patches_and_merge for the shared orchestration/merge mechanics."""
+    """Runs cnmf_source_extraction separately on overlapping spatial
+    patches instead of the whole field of view at once. See
+    _run_patches_and_merge for how patches are run and merged."""
     return _run_patches_and_merge(
         movie, _run_patch, patch_size, overlap, n_components_per_patch, merge_thresh, progress_callback,
         max_workers, cnmf_kwargs,

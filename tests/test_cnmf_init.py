@@ -16,8 +16,8 @@ def test_gaussian_blur_movie_preserves_shape_and_smooths_spatially():
     blurred = gaussian_blur_movie(movie, sigma=2.0)
 
     assert blurred.shape == movie.shape
-    # Blurring reduces frame-to-frame spatial variance (a rough proxy for
-    # "single-pixel noise got smoothed out").
+    # Blurring reduces a frame's spatial variance (a rough measure of how much single-pixel
+    # noise was smoothed out).
     assert blurred[..., 0].var() < movie[..., 0].var()
 
 
@@ -66,14 +66,13 @@ def test_estimate_background_shapes():
 
 
 def test_estimate_background_rank1_matches_sklearn_nmf_reconstruction_quality():
-    # n_components=1 uses a hand-rolled rank-1 ALS instead of sklearn's
-    # NMF (see estimate_background's docstring) -- factors from the two
-    # methods aren't directly comparable (NMF's W/H split is only unique
-    # up to a scale factor), so this instead checks the RECONSTRUCTION
-    # (outer(spatial, temporal)) is at least as good as sklearn's own
-    # fully-converged fit, on data with genuine smooth spatial/temporal
-    # background structure (not just noise, which trivially "converges"
-    # in one step regardless of method).
+    # n_components=1 uses a hand-written rank-1 alternating least squares (ALS) instead of
+    # sklearn's NMF (see estimate_background's docstring). The factors from the two methods
+    # are not directly comparable, because NMF's W/H split is unique only up to a scale
+    # factor. This test instead checks that the reconstruction outer(spatial, temporal) is
+    # at least as good as sklearn's fully converged fit. The data have smooth spatial and
+    # temporal background structure, since pure noise converges in one step with any
+    # method.
     from sklearn.decomposition import NMF
 
     height, width, n_frames = 60, 60, 120
@@ -95,4 +94,4 @@ def test_estimate_background_rank1_matches_sklearn_nmf_reconstruction_quality():
     sk_recon = sk_spatial @ nmf.components_
     sk_err = np.linalg.norm(flat - sk_recon)
 
-    assert als_err < sk_err * 1.01  # ALS shouldn't reconstruct meaningfully worse than sklearn's converged fit
+    assert als_err < sk_err * 1.01  # ALS reconstruction error at most 1% above sklearn's converged fit

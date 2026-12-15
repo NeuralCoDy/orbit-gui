@@ -22,7 +22,7 @@ def test_find_merge_groups_keeps_non_overlapping_masks_separate():
     masks[1][7:10, 7:10] = True  # no overlap at all
     rng = np.random.default_rng(1)
     base = rng.standard_normal(50)
-    traces = [base, base.copy()]  # perfectly correlated, but that alone isn't enough
+    traces = [base, base.copy()]  # perfectly correlated, but that alone is not enough
 
     groups = find_merge_groups(masks, traces, merge_thresh=0.8)
 
@@ -42,8 +42,8 @@ def test_find_merge_groups_keeps_overlapping_but_uncorrelated_masks_separate():
 
 
 def test_find_merge_groups_is_transitive_across_three_components():
-    # A overlaps B, B overlaps C, A does NOT overlap C directly -- all
-    # three should still land in one group via B as the connecting link.
+    # A overlaps B and B overlaps C, but A does NOT overlap C. All three
+    # should still end up in one group, linked through B.
     masks = [np.zeros((12, 12), dtype=bool) for _ in range(3)]
     masks[0][0:4, 0:4] = True
     masks[1][2:6, 2:6] = True  # overlaps masks[0]

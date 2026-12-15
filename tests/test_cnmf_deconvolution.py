@@ -11,9 +11,9 @@ from orbit.cnmf_deconvolution import (
 
 
 def test_oasis_ar1_recovers_a_single_isolated_spike_exactly():
-    # A hand-computable case: pure AR(1) decay from one spike at t=5, no
-    # noise -- OASIS with lam=0 should recover it exactly, since the input
-    # already satisfies every constraint (a trivially "optimal" solution).
+    # A case solvable by hand: noiseless first-order autoregressive (AR(1)) decay from one
+    # spike at t=5. OASIS with lam=0 should recover it exactly, because the input already
+    # satisfies every constraint and is therefore optimal.
     g = 0.9
     n_frames = 20
     c_true = np.zeros(n_frames)
@@ -28,10 +28,9 @@ def test_oasis_ar1_recovers_a_single_isolated_spike_exactly():
 
 
 def test_oasis_ar1_spikes_are_nonnegative_and_fit_tracks_the_data():
-    # OASIS's only hard constraint is s_t >= 0 (no baseline term in this
-    # minimal port, so c itself can dip slightly negative in a noisy
-    # quiet period before the first spike -- that's expected, not checked
-    # here).
+    # OASIS's only hard constraint is s_t >= 0. This minimal port has no baseline term, so
+    # c itself can dip slightly negative in a noisy quiet period before the first spike.
+    # That is expected and not checked here.
     rng = np.random.default_rng(0)
     g = 0.85
     y = np.zeros(100)
@@ -61,16 +60,15 @@ def test_constrained_oasis_ar1_residual_does_not_exceed_noise_floor_by_much():
 
     c, s = constrained_oasis_ar1(y, g=g, noise_std=noise_std)
 
-    # Bisection targets the noise floor, not an exact match -- just check
-    # it's in the right ballpark rather than wildly over- or under-fit.
+    # Bisection targets the noise floor, not an exact match. Only check that the fit is
+    # roughly right and not badly over- or under-fit.
     residual_std = np.std(y - c)
     assert residual_std < noise_std * 2.5
 
-    # The actual point of constraining: recovers close to the 3 true
-    # spikes, not the ~one-per-frame count raw AR(1) differencing of the
-    # noisy data would give (regression test for a bug where the
-    # bisection silently returned the unsparsified lam=0 fit whenever it
-    # happened to already sit under the noise floor).
+    # The purpose of the constraint: recover close to the 3 true spikes, not the roughly
+    # one spike per frame that raw AR(1) differencing of the noisy data would give.
+    # Regression test for a bug where bisection returned the non-sparse lam=0 fit whenever
+    # that fit was already under the noise floor.
     assert (s > 1e-6).sum() <= 6
 
 
@@ -110,8 +108,8 @@ def test_fast_welch_psd_matches_scipy_welch_for_a_long_1d_trace():
 
 
 def test_fast_welch_psd_matches_scipy_welch_when_nperseg_equals_n_samples():
-    # Edge case: a single segment, no real overlap -- exercises the
-    # n_segments = max(1, ...) floor.
+    # Edge case: a single segment with no real overlap. Tests the n_segments = max(1, ...)
+    # lower bound.
     rng = np.random.default_rng(5)
     x = rng.standard_normal(100)
     nperseg = min(len(x), 256)

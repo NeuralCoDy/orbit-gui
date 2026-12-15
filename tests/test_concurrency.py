@@ -21,22 +21,15 @@ def test_available_cpu_count_returns_a_positive_int():
 
 @pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="sched_getaffinity is Linux-only")
 def test_available_cpu_count_respects_cpu_affinity_restriction():
-    # os.cpu_count() ignores CPU affinity entirely -- it reports the
-    # machine's full core count even when this process has been pinned
-    # to a handful of cores (confirmed directly: still reports the full
-    # physical core count under `taskset -c 0-3`, which really does
-    # restrict the process to 4 cores). available_cpu_count() must NOT
-    # have that blind spot, since every _DEFAULT_MAX_WORKERS in this
-    # codebase is min()'d against it -- an affinity-restricted machine
-    # (a container with a CPU limit, a shared HPC/cluster allocation,
-    # ...) would otherwise oversubscribe its real core count exactly the
-    # way an unbounded worker count already measurably hurt on an
-    # unrestricted 80-core machine (see patchwarp.py's own
-    # _DEFAULT_MAX_WORKERS comment), just starting from a much lower
-    # true core count. Uses a real `taskset`-restricted subprocess
-    # rather than mocking os.sched_getaffinity/os.process_cpu_count,
-    # since the whole point is confirming those actually observe a real
-    # OS-level restriction, not just that this function calls them.
+    # os.cpu_count() ignores CPU affinity. It reports the machine's full core count even
+    # when the process is restricted to a few cores (e.g. under `taskset -c 0-3`).
+    # available_cpu_count() must respect the restriction, because worker-count defaults
+    # are capped with min() against it. Otherwise an affinity-restricted machine (a
+    # container with a CPU limit, a shared cluster allocation, ...) would start more
+    # workers than it has cores, which already measurably slowed an unrestricted 80-core
+    # machine (see patchwarp.py's _DEFAULT_MAX_WORKERS comment). The test runs a real
+    # `taskset`-restricted subprocess instead of mocking os.sched_getaffinity and
+    # os.process_cpu_count, to confirm they see a real operating-system restriction.
     if subprocess.run(["taskset", "-c", "0-1", "true"], capture_output=True).returncode != 0:
         pytest.skip("taskset not available")
     result = subprocess.run(
@@ -48,8 +41,8 @@ def test_available_cpu_count_respects_cpu_affinity_restriction():
 
 
 def test_available_cpu_count_falls_back_to_cpu_count_when_neither_newer_api_is_present(monkeypatch):
-    # Python <3.13 without sched_getaffinity (non-Linux) -- must still
-    # return something sane rather than raising.
+    # Python <3.13 without sched_getaffinity (non-Linux) must still return os.cpu_count()
+    # instead of raising.
     monkeypatch.delattr("os.process_cpu_count", raising=False)
     monkeypatch.delattr("os.sched_getaffinity", raising=False)
     monkeypatch.setattr("orbit._concurrency.os.cpu_count", lambda: 7)
@@ -57,23 +50,18 @@ def test_available_cpu_count_falls_back_to_cpu_count_when_neither_newer_api_is_p
 
 
 def _blas_thread_counts() -> list[int]:
-    """threadpoolctl's own view of every currently-loaded native
-    threading library's thread count -- used to confirm
-    limited_native_threads actually reaches already-loaded libraries
-    (e.g. NumPy's own BLAS, guaranteed loaded by the time this module's
-    own `import numpy` above has run), not just an env var no library
-    is still reading."""
+    """Thread count of every loaded native threading library, as reported by threadpoolctl.
+    Used to confirm that limited_native_threads reaches libraries that are already loaded
+    (e.g. NumPy's BLAS), not just an environment variable that no library reads anymore."""
     return [info["num_threads"] for info in threadpoolctl.threadpool_info()]
 
 
 def test_limited_native_threads_caps_already_loaded_libraries():
-    # NOT an os.environ check: an env var is only read at a native
-    # library's OWN first initialization, so it wouldn't prove anything
-    # was actually capped for a library (like NumPy's BLAS here) that's
-    # already been initialized by the time this runs -- confirmed via a
-    # real crash that changing env vars this way is actively unsafe once
-    # a library's thread pool is already live, not just ineffective (see
-    # limited_native_threads' own docstring).
+    # Not an os.environ check. A native library reads its environment variables only when
+    # it first initializes, so checking them proves nothing for a library that is already
+    # initialized (like NumPy's BLAS here). Changing them after a library's thread pool is
+    # running is also unsafe and has caused a real crash (see limited_native_threads'
+    # docstring).
     _ = np.linalg.svd(np.random.default_rng(0).standard_normal((50, 50)))  # ensure BLAS is loaded
     with limited_native_threads(2):
         assert all(n == 2 for n in _blas_thread_counts())

@@ -51,8 +51,9 @@ def test_rigid_motion_correct_with_no_motion_is_near_identity():
 def test_rigid_motion_correct_shifts_are_cumulative_across_iterations():
     rng = np.random.default_rng(3)
     H, W, T = 40, 40, 8
-    # Content is kept 10 px from every edge (more than any shift reaches), so a
-    # circular reference shift equals _apply_shift's non-wrapping one exactly.
+    # Content is kept 10 px from every edge (more than any shift reaches), so the
+    # circular Fourier shift used as the reference equals _apply_shift's
+    # non-wrapping shift.
     base = np.zeros((H, W))
     base[10:-10, 10:-10] = gaussian_filter(rng.standard_normal((H - 20, W - 20)), 2)
     base = gaussian_filter(base, 1)
@@ -161,15 +162,12 @@ def test_motion_correct_rejects_unknown_method():
 
 
 def test_rigid_motion_correct_output_param_matches_default_in_ram_path():
-    # output= (used for a memmap movie's chunked Commit) must produce
-    # the same results as the normal in-RAM path -- it's a
-    # where-results-are-written change, not an algorithm change. Tolerance
-    # is float32-scale, not exact: registration works in float32 (see
-    # _as_float_working_copy), and the two paths round intermediates
-    # slightly differently (the default path registers off its own
-    # float32 working copy, the output= path reads each frame fresh from
-    # the caller's array), so they agree to float32 precision, not bit
-    # for bit.
+    # output= (used for a memmap movie's chunked Commit) only changes where
+    # results are written, so it must match the in-RAM path. Agreement is to
+    # float32 precision, not bit for bit. Registration works in float32 (see
+    # _as_float_working_copy), and the two paths round intermediates slightly
+    # differently. The default path registers from its own float32 working
+    # copy, and the output= path reads each frame from the caller's array.
     rng = np.random.default_rng(5)
     movie = gaussian_filter(rng.standard_normal((16, 16, 25)), (2, 2, 0))
 
@@ -202,7 +200,7 @@ def test_patch_motion_correct_output_param_matches_default_in_ram_path():
     )
 
     assert reg_output is output
-    # float32-scale, not exact -- see test_rigid_motion_correct_output_param_matches_default_in_ram_path.
+    # Agreement to float32 precision. See test_rigid_motion_correct_output_param_matches_default_in_ram_path.
     np.testing.assert_allclose(reg_default, reg_output, rtol=1e-4, atol=1e-5)
     np.testing.assert_allclose(sf_default, sf_output, rtol=1e-4, atol=1e-4)
     np.testing.assert_allclose(tmpl_default, tmpl_output, rtol=1e-4, atol=1e-5)
@@ -210,10 +208,9 @@ def test_patch_motion_correct_output_param_matches_default_in_ram_path():
 
 
 def test_rigid_motion_correct_output_param_reads_from_movie_not_uninitialized_output():
-    # A regression check for the exact bug this feature could introduce:
-    # if the first pass ever read from `output` before it's populated
-    # (rather than from `movie`), results would silently be garbage
-    # (registering against zeros) instead of matching the in-RAM path.
+    # If the first pass read from `output` before writing it (instead of from
+    # `movie`), results would be silently wrong. The NaN-filled output makes
+    # that failure visible.
     rng = np.random.default_rng(7)
     movie = gaussian_filter(rng.standard_normal((16, 16, 12)), (2, 2, 0))
 
@@ -225,9 +222,9 @@ def test_rigid_motion_correct_output_param_reads_from_movie_not_uninitialized_ou
 
 
 def test_apply_shift_does_not_wrap_content_around_the_edges():
-    # A Fourier shift is circular: before the fix, a 90x90 frame (90 is
-    # FFT-fast, so no padding happened) shifted up by 5 px put the top
-    # rows of a square into rows 85-89.
+    # A Fourier shift is circular. Without edge handling, shifting a 90x90
+    # frame (90 is FFT-fast, so no padding is added) up by 5 px moves the
+    # top rows of a square into rows 85-89.
     frame = np.zeros((90, 90), np.float32)
     frame[2:12, 40:50] = 1.0
     shifted = _apply_shift(frame, np.array([-5.0, 0.0]))
@@ -254,8 +251,8 @@ def test_apply_shift_does_not_wrap_in_3d():
 
 
 def test_pad_to_fast_len_is_a_true_noop_for_an_already_fast_size():
-    # 256 = 2**8 -- already FFT-fast on every axis, so padding must
-    # return the SAME array (no copy), not just an equal one.
+    # 256 = 2**8 is already FFT-fast on every axis, so padding must return
+    # the SAME array (no copy), not just an equal one.
     image = np.zeros((256, 256))
     assert _pad_to_fast_len(image) is image
 
@@ -276,7 +273,7 @@ def test_pad_to_fast_len_preserves_the_original_content_in_the_unpadded_region()
 
 def test_pad_to_fast_len_is_dimension_agnostic():
     # motion_correction_3d.py reuses _apply_shift/_estimate_shift (and
-    # therefore _pad_to_fast_len) as-is against volumes, not just 2D frames.
+    # therefore _pad_to_fast_len) unchanged on volumes.
     volume = np.zeros((509, 100, 100))
     padded = _pad_to_fast_len(volume)
     assert padded.shape[0] == 512
@@ -284,10 +281,10 @@ def test_pad_to_fast_len_is_dimension_agnostic():
 
 
 def test_rigid_motion_correct_recovers_known_shifts_at_an_unlucky_prime_size():
-    # Regression guard for the FFT-fast-size padding in _estimate_shift/
-    # _apply_shift: 251 is prime, deliberately not FFT-friendly. Padding
-    # for speed must not meaningfully change the recovered shifts (same
-    # tolerance as the equivalent non-prime-size test above).
+    # Regression guard for the padding to an FFT-fast size in
+    # _estimate_shift/_apply_shift. 251 is prime, so it is a slow FFT size.
+    # Padding must not change the recovered shifts beyond the tolerance of
+    # test_rigid_motion_correct_recovers_known_shifts_and_improves_correlation.
     rng = np.random.default_rng(0)
     H, W, T = 251, 251, 10
     base = np.zeros((H, W))
@@ -311,12 +308,11 @@ def test_rigid_motion_correct_recovers_known_shifts_at_an_unlucky_prime_size():
 
 
 def test_estimate_shift_padding_does_not_meaningfully_change_the_estimate():
-    # Direct check that padding (inside _estimate_shift, exercised here
-    # via rigid_motion_correct at n_iter=1/bin_width=T so there's no
-    # template-refresh noise) tracks the true unpadded phase-correlation
-    # answer closely, not just "recovers the shift to within the test's
-    # own generous tolerance" -- pins the ~0.02px (one upsample_factor=50
-    # quantization step) agreement confirmed during development.
+    # Direct check of the padding that _estimate_shift applies: skimage's
+    # phase_cross_correlation on edge-padded frames must give nearly the same
+    # shift as on the unpadded frames. This is tighter than only recovering
+    # the true shift within a loose tolerance. Agreement was ~0.02 px (one
+    # upsample_factor=50 step) during development; the bound is 0.15 px.
     from skimage.registration import phase_cross_correlation
 
     rng = np.random.default_rng(0)
@@ -334,12 +330,11 @@ def test_estimate_shift_padding_does_not_meaningfully_change_the_estimate():
 
 
 def test_patch_motion_correct_recovers_shifts_with_prime_width_patches():
-    # A 93px frame split grid_size=31 lands on three EXACTLY 31px-wide
-    # patches (31 is prime) -- confirmed via _patch_centers(93, 31).
-    # Regression guard that _estimate_shift's FFT-fast-size padding
-    # (exercised once per patch per frame here) doesn't break patch-
-    # based correction at exactly the kind of unlucky size it's meant
-    # to help with.
+    # A 93px frame with grid_size=31 splits into three patches exactly 31px
+    # wide (31 is prime), per _patch_centers(93, 31). Regression guard that
+    # _estimate_shift's padding to an FFT-fast size (run once per patch per
+    # frame here) does not break patch-based correction at the slow FFT
+    # sizes it is meant to speed up.
     rng = np.random.default_rng(0)
     H, W, T = 93, 93, 10
     base = np.zeros((H, W))
@@ -354,7 +349,7 @@ def test_patch_motion_correct_recovers_shifts_with_prime_width_patches():
 
     registered, shift_fields, _template, _initial = patch_motion_correct(
         movie, template=base, grid_size=31, max_shift=10, max_dev=8, upsample_factor=20, init_batch=T, n_iter=1,
-        min_patch_contrast=0,  # several patches are pure background at this grid density -- expected, not a bug
+        min_patch_contrast=0,  # several patches are pure background at this grid density, which is expected
     )
 
     assert registered.shape == movie.shape

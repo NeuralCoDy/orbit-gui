@@ -1,19 +1,18 @@
-"""Shared review panel for Source Extraction, mirroring roiapp's own
-click-a-preview / review-a-collection workflow -- with one twist: the
-"field of view" view (left) does double duty. Clicking it always grows a
-new ROI's *preview* (not saved anywhere yet); selecting an existing ROI
-instead -- via the "Current ROIs" view (middle) or the table (right) --
-switches that same panel to highlighting just that ROI's own mask plus
-the ring of pixels feeding its neuropil trace, so its shape is easy to
-inspect regardless of how many other ROIs are in the collection. The
-table lists the current collection PLUS the current preview (shown as
-"ROI -1" until it's added) with per-row/bulk accept, reject, and delete,
-plus two stacked, x-linked plots for whichever row is selected: Trace -
-Neuropil on top, the raw Trace/Neuropil/Spikes overlay below -- selecting
-the preview row shows both immediately, same as any added ROI. Used
-identically by every extraction method (interactive click, PCA-ICA,
-CNMF) -- see SourceExtractionTab's module docstring for how each
-method's results reach this same collection.
+"""Shared ROI (region of interest) review panel for Source Extraction. It follows
+roiapp's workflow of clicking to preview a new ROI and then reviewing the collection.
+
+The field-of-view (FOV) view on the left has two roles. Clicking it grows a preview of a
+new ROI, which is not yet added to the collection. Selecting an existing ROI (in the
+"Current ROIs" view in the middle or in the table on the right) makes the FOV view
+highlight only that ROI's mask and the ring of pixels used for its neuropil trace, so its
+shape is easy to inspect however many ROIs there are.
+
+The table lists the collection plus the current preview (shown as "ROI -1" until it is
+added), with per-row and bulk accept, reject and delete. Below it are two plots for the
+selected row that share the frame axis: Trace minus Neuropil on top, and the raw Trace,
+Neuropil and Spikes below. Selecting the preview row plots it like any added ROI. Every
+extraction method feeds this same panel. See SourceExtractionTab's module docstring for
+how each method's results reach the collection.
 """
 
 from __future__ import annotations
@@ -43,30 +42,26 @@ from .image_coords import scene_pos_to_pixel
 from .roi_overlay import render_roi_overlay
 
 _COLUMNS = ("ID", "Method", "Status", "Area (px)")
-# Fixed (not per-ROI-cycling) colors for the FOV panel's highlight, so
-# they read consistently regardless of which ROI is picked: green while
-# it's still an unadded preview ("ROI -1", matching roiapp's own
-# in-progress-mask color), cyan once it's a real, added candidate.
+# Fixed colors for the FOV view's highlight, the same whichever ROI is selected: green
+# for the unadded preview ("ROI -1", matching roiapp's in-progress mask color) and cyan
+# for an added candidate.
 _PREVIEW_RGBA = (0, 255, 0, 160)
 _SELECTED_ROI_RGBA = (0, 255, 255, 220)
-_NEUROPIL_RGBA = (255, 140, 0, 170)  # orange, either way
+_NEUROPIL_RGBA = (255, 140, 0, 170)  # orange for both
 
 
 def _project_mask_2d(mask: np.ndarray) -> np.ndarray:
-    """A 2D silhouette of a >2D boolean mask -- "any voxel present along
-    the trailing axes" (e.g. depth-collapsing a volumetric ROI's
-    (L, W, D) mask), unchanged for an already-2D mask. This panel's
-    rendering is inherently 2D (an image view); the projection is only
-    ever used to build a display image, never to mutate the ROI's own
-    mask, which stays the real (possibly 3D) array everywhere else."""
+    """2D projection of a boolean mask: True where any voxel along the trailing axes is
+    True (e.g. collapsing the depth axis of a volumetric ROI's (L, W, D) mask). A 2D mask
+    is returned unchanged. Used only to build display images. The ROI keeps its full
+    (possibly 3D) mask."""
     return mask if mask.ndim == 2 else mask.any(axis=tuple(range(2, mask.ndim)))
 
 
 def _for_display(roi: ROI) -> ROI:
-    """A throwaway display copy with a 2D mask -- safe to build fresh on
-    every render (unlike self._rois itself, which must stay the same
-    list/objects SourceExtractionTab's _candidates holds, so accept/
-    reject/delete keep working via that shared identity)."""
+    """Temporary copy of ``roi`` with a 2D mask, built fresh on every render. self._rois
+    itself must not be replaced, because it is the same list (and objects) that
+    SourceExtractionTab._candidates holds, and accept/reject/delete rely on that."""
     return roi if roi.mask.ndim == 2 else replace(roi, mask=_project_mask_2d(roi.mask))
 
 
@@ -74,7 +69,7 @@ class ROIReviewPanel(QWidget):
     roi_status_changed = Signal(int, str)  # roi_id, new_status
     roi_selected = Signal(int)  # roi_id
     roi_deleted = Signal(int)  # roi_id
-    pixel_clicked = Signal(int, int)  # row, col -- any click on the FOV (left) view
+    pixel_clicked = Signal(int, int)  # row, col of any click on the FOV (left) view
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -151,9 +146,8 @@ class ROIReviewPanel(QWidget):
         self.trace_plot.setLabel("left", "intensity")
         table_col.addWidget(self.trace_plot, stretch=1)
 
-        # Same x-axis (frame) for both -- panning/zooming one keeps them
-        # in visual sync, matching the difference trace to whichever
-        # stretch of the raw trace/neuropil it came from.
+        # Link the two plots' x-axes (frame) so panning or zooming one moves the other, and
+        # the difference trace stays aligned with the raw trace and neuropil.
         self.diff_plot.setXLink(self.trace_plot)
 
         layout.addLayout(table_col, stretch=1)
@@ -163,16 +157,14 @@ class ROIReviewPanel(QWidget):
         self.collection_view.setImage(image)
 
     def set_preview_roi(self, roi: ROI | None) -> None:
-        """The not-yet-added preview, listed in the table as "ROI -1" and
-        highlighted in the FOV panel immediately -- distinct from
-        set_candidates, which is the real, added collection shown in the
-        Current ROIs panel's overlay."""
+        """Sets the not-yet-added preview, listed in the table as "ROI -1" and highlighted in
+        the FOV view right away. set_candidates instead sets the added collection shown in
+        the Current ROIs overlay."""
         self._preview_roi = roi
         self._refresh_table()
         if roi is not None:
-            # A replacement preview reuses the already-selected last row, so
-            # clear first -- otherwise selectionChanged never fires and the
-            # trace plot keeps showing the previous preview's trace.
+            # A new preview reuses the already-selected last row. Clear the selection first,
+            # or selectionChanged never fires and the plots keep the previous preview's trace.
             self.table.clearSelection()
             self.table.selectRow(len(self._rois))  # preview is always the last row
         self._refresh_selected_view(roi)
@@ -187,10 +179,9 @@ class ROIReviewPanel(QWidget):
         return self._rois + ([self._preview_roi] if self._preview_roi is not None else [])
 
     def _resolve_selected(self) -> ROI | None:
-        """The currently-highlighted ROI, re-looked-up by id -- used after
-        the underlying collection changes (add/delete/recompute) so a
-        still-selected ROI's neuropil ring stays fresh, and a since-
-        deleted one's highlight clears."""
+        """The highlighted ROI, looked up again by id. Used after the collection changes
+        (add, delete, recompute) so a still-selected ROI's neuropil ring is redrawn and a
+        deleted ROI's highlight is cleared."""
         if self._selected_roi_id is None:
             return None
         return next((roi for roi in self._all_rows() if roi.id == self._selected_roi_id), None)
@@ -218,10 +209,9 @@ class ROIReviewPanel(QWidget):
             self._overlay_item.setImage(overlay)
 
     def _selected_roi_overlay(self, roi: ROI) -> np.ndarray:
-        """RGBA composite for the FOV panel's highlight: the ring of
-        pixels used for ``roi``'s neuropil trace (same exclusion rule as
-        orbit.neuropil.compute_neuropil_traces -- every other known ROI's
-        pixels removed) underneath the ROI's own mask."""
+        """RGBA image for the FOV view's highlight: ``roi``'s mask drawn over the ring of
+        pixels used for its neuropil trace. As in orbit.neuropil.compute_neuropil_traces,
+        the ring excludes every other ROI's pixels."""
         others = [_project_mask_2d(r.mask) for r in self._rois if r.id != roi.id]
         exclusion = np.logical_or.reduce(others) if others else None
         display_roi = _for_display(roi)
@@ -261,9 +251,8 @@ class ROIReviewPanel(QWidget):
         return None
 
     def _selected_ids(self) -> list[int]:
-        """IDs of selected REAL (added) candidates only -- the preview row,
-        if selected, is deliberately excluded here since Accept/Reject/
-        Delete don't apply to something not yet added."""
+        """IDs of the selected added candidates. The preview row is excluded because
+        Accept/Reject/Delete do not apply to an ROI that is not yet added."""
         rows = {index.row() for index in self.table.selectedIndexes()}
         return [self._rois[row].id for row in rows if row < len(self._rois)]
 
@@ -271,12 +260,10 @@ class ROIReviewPanel(QWidget):
         return next((roi for roi in self._rois if roi.id == roi_id), None)
 
     def _set_status(self, roi_id: int, status: str) -> None:
-        """Mutates one ROI's status and emits the change signal, but does
-        NOT refresh the table/overlay -- callers that set several statuses
-        at once (Accept Remainder, Reject Remainder) do that ONCE
-        afterward instead of once per ROI, since _refresh_overlay
-        recomposites every ROI's mask and doing that inside this per-ROI
-        loop is quadratic in the collection size."""
+        """Sets one ROI's status and emits roi_status_changed, without refreshing the table
+        or overlay. Callers refresh once after setting all statuses (see _apply_status).
+        _refresh_overlay recomposites every ROI's mask, so refreshing per ROI would take
+        time quadratic in the number of ROIs."""
         roi = self._find(roi_id)
         if roi is None:
             return
@@ -293,18 +280,15 @@ class ROIReviewPanel(QWidget):
         self._apply_status(self._selected_ids(), status)
 
     def _set_pending_status(self, status: str) -> None:
-        """Accept/Reject Remainder: only ever touches still-"pending"
-        candidates -- already accepted or rejected ones keep whatever
-        status was explicitly given them, so this is safe to click again
-        after reviewing some ROIs by hand without undoing that work."""
+        """Accept/Reject Remainder: changes only "pending" candidates. Already accepted or
+        rejected ROIs keep their status, so hand-reviewed ROIs are not undone."""
         self._apply_status([roi.id for roi in self._rois if roi.status == "pending"], status)
 
     def _delete_ids(self, ids: list[int]) -> None:
-        """Removes the given ROI ids from the collection entirely --
-        shared by Delete Selected and Delete All Rejected. Mutates
-        self._rois in place, which is the same list object
-        SourceExtractionTab's _candidates holds, so both stay in sync
-        without a round-trip through set_candidates."""
+        """Removes the given ROI ids from the collection (Delete Selected and Delete All
+        Rejected). Edits self._rois in place. It is the same list object as
+        SourceExtractionTab._candidates, so both stay in sync without calling
+        set_candidates."""
         if not ids:
             return
         self._rois[:] = [roi for roi in self._rois if roi.id not in ids]
@@ -317,17 +301,16 @@ class ROIReviewPanel(QWidget):
         self._refresh_selected_view(self._resolve_selected())
 
     def _delete_selected(self) -> None:
-        """Removes the selected ROI(s) from the collection entirely --
-        distinct from Reject, which only marks status and keeps them
-        around for reconsideration."""
+        """Removes the selected ROIs from the collection. Reject, by contrast, only sets the
+        status and keeps them for reconsideration."""
         self._delete_ids(self._selected_ids())
 
     def _delete_all_rejected(self) -> None:
         self._delete_ids([roi.id for roi in self._rois if roi.status == "rejected"])
 
     def _on_selection_changed(self) -> None:
-        """Uses raw row index (not _selected_ids, which excludes the
-        preview row) so selecting "ROI -1" also plots its trace."""
+        """Uses the raw row index (not _selected_ids, which excludes the preview row) so
+        selecting "ROI -1" also plots its trace."""
         selected_rows = {index.row() for index in self.table.selectedIndexes()}
         if not selected_rows:
             return
@@ -344,9 +327,8 @@ class ROIReviewPanel(QWidget):
             self.trace_plot.plot(roi.neuropil_trace, pen="y", name="Neuropil")
             diff = roi.trace - roi.neuropil_trace
             self.diff_plot.plot(diff, pen="g")
-            # setXLink keeps the two views in sync on later pan/zoom, but
-            # its initial auto-range sync can lag a frame behind -- set it
-            # explicitly here so the diff plot reads correctly right away.
+            # setXLink keeps the plots aligned on later pan/zoom, but its first auto-range
+            # can lag one redraw behind. Set the range here so the diff plot is right at once.
             self.diff_plot.setXRange(0, len(diff) - 1, padding=0)
         if roi.spike_trace is not None:
             self.trace_plot.plot(roi.spike_trace, pen="m", name="Spikes")

@@ -1,19 +1,18 @@
 # orbit-gui
 
-An assessment-forward GUI for the analysis of functional neural optical imaging data:
-validation metrics are computed and surfaced at every pipeline stage (motion correction,
-source identification, demixing, ...), not bolted on at the end.
+A GUI for analyzing functional neural optical imaging data (e.g., two-photon calcium or voltage imaging) that
+computes and displays validation metrics at every pipeline stage (motion correction, source identification,
+demixing, ...), rather than adding them at the end.
 
 ## Layout
 
-- `src/orbit/` -- pure-Python algorithm and validation-metric core, no Qt. Every stage
-  and every metric is a standalone function (e.g. `orbit.projections.mean_projection`),
-  independently unit-tested, and called by the GUI rather than implemented inside it.
-- `src/orbitapp/` -- the PySide6 GUI shell. One tab per pipeline stage; tabs only call
-  `orbit` functions and display results. Mirrors the architecture of the sibling
-  [pyGraFT](https://github.com/adamshch/GraFT-analysis) project (`AppState` +
-  per-stage tabs), and reuses the `MovieSliderWidget` bundled with the
-  [roiapp](https://pypi.org/project/roiapp/) distribution for movie playback.
+- `src/orbit/`: the pure-Python algorithms and validation metrics, with no Qt dependency. Every stage and every
+  metric is a standalone, unit-tested function (e.g. `orbit.projections.mean_projection`) that the GUI calls rather
+  than implements.
+- `src/orbitapp/`: the PySide6 GUI. Each pipeline stage has one tab, and the tabs only call `orbit` functions and
+  display their results. The design follows the sibling [pyGraFT](https://github.com/adamshch/GraFT-analysis)
+  project (an `AppState` plus one tab per stage), and movie playback uses the `MovieSliderWidget` from the
+  [roiapp](https://pypi.org/project/roiapp/) distribution.
 
 ## Install
 
@@ -27,24 +26,21 @@ or, for a development checkout:
 pip install -e ".[test,gui]"
 ```
 
-`orbit`'s native (C++) accelerator for the slower per-pixel/per-trace operations
-(local correlation and mode projections, OASIS deconvolution, the per-pixel
-Ljung-Box test) builds automatically whenever a C++ compiler is available (via
-`setup.py`'s `ext_modules` -- see PyPI's published wheels, which ship it
-prebuilt) -- falls back to pure numpy/Python if no compiler is found, so this
-never blocks `pip install`. To rebuild it in place after editing the `.cpp`
-source, without reinstalling:
+`orbit` has an optional native (C++) extension that speeds up the slower per-pixel and per-trace operations (the
+local-correlation and mode projections, OASIS deconvolution and the per-pixel Ljung-Box test). It builds
+automatically through `setup.py` whenever a C++ compiler is available, and the published PyPI wheels include it.
+Without a compiler, `orbit` falls back to pure numpy, so the extension never blocks `pip install`. To rebuild it in
+place after editing its `.cpp` source:
 
 ```bash
 src/orbit/_native/build_native.sh
 ```
 
-Real-SEUDO's own per-cell FISTA solve has a separate optional accelerator (also
-falls back to pure Python if skipped) -- needs FFTW3 in addition to a C++14
-compiler and pybind11 (Debian/Ubuntu: `apt-get install libfftw3-dev`). It builds
-automatically alongside the accelerator above wherever FFTW3 is found (including
-in PyPI's published wheels, on the platforms where FFTW3 could be provisioned in
-CI). To rebuild it in place after editing the `.cpp` source, without reinstalling:
+Real-SEUDO's per-cell FISTA solve (an accelerated proximal-gradient solver) has a second optional extension, which
+also falls back to pure Python when it is missing. It needs FFTW3 as well as a C++14 compiler and pybind11
+(Debian/Ubuntu: `apt-get install libfftw3-dev`). It builds alongside the first extension wherever FFTW3 is found,
+including in the PyPI wheels for the platforms where CI could install FFTW3. To rebuild it in place after editing
+its `.cpp` source:
 
 ```bash
 src/orbit/seudo/_native/build_native.sh
@@ -64,18 +60,24 @@ pytest
 
 ## Status
 
-- **Load**: a movie (TIFF/folder-of-TIFFs/NPY/H5/MAT), previewed via an embedded,
-  scrubbable movie player.
-- **Data Projections**: mean/median/mode/variance/Fano-factor/local-correlation
-  projections, computed lazily and cached.
-- **Motion Correction**: rigid, piecewise-rigid, or PatchWarp-style piecewise-affine
-  registration, with quality metrics (mMD/mCM/ECC, singular-value-spectrum tightening,
-  spatial PC maps) shown alongside the before/after images. Runs in the background;
-  results are explicit candidates previewed in the tab until committed to the active
-  dataset, which is then recorded in the header's pipeline breadcrumb.
+Each processing tab runs its method in the background and shows the result as a candidate next to the input.
+Nothing replaces the active dataset until the candidate is committed, and each commit is recorded in the pipeline
+breadcrumb in the header. Movies too large for memory can be loaded memory-mapped, in which case a stage previews
+the first 5000 frames and processes the whole movie in chunks on commit.
 
-Later phases add source identification and demixing/contamination assessment -- see
-project memory for the full roadmap.
+- **Load**: a movie (TIFF, folder of TIFFs, NPY, HDF5 or MAT; 2-D or volumetric), with a scrubbable movie player.
+- **Data Projections**: mean, median, mode, variance, Fano-factor and local-correlation projections, computed on
+  demand and cached.
+- **Motion Correction**: rigid, patch-based (non-rigid) or PatchWarp (piecewise-affine) registration, with quality
+  metrics (mMD, mCM, ECC, singular-value spectrum, spatial PC maps) and a parameter sweep.
+- **Mask**: a field-of-view mask from a triangle, Otsu, manual or percentile threshold.
+- **Denoising**: temporal or spatial wavelet, Gaussian, median or PCA denoising, with a parameter sweep.
+- **Detrending**: a running-percentile or exponential-decay (Huber-fit) baseline removal.
+- **Normalization**: centering and normalization by min, median, mean, mode, max or a robust standard deviation.
+- **Source Extraction**: click-to-add correlation ROIs, plus PCA-ICA, CNMF, CNMF-E, GraFT and Real-SEUDO.
+- **ROI Validation**: per-cell review and classification, with automatic classification and SEUDO
+  contamination checks.
+- **Save**: saving the pipeline, its output, or a full session that can be reloaded.
 
 ## Changelog
 
@@ -97,10 +99,10 @@ project memory for the full roadmap.
 
 ### 0.1.1
 
-- Fix the splash screen and header logo not appearing after `pip install orbit-gui`
-  -- the image lived outside `src/` and was never included in the published wheels
-  or sdist, so it silently vanished on any real install (as opposed to a dev
-  checkout, where the file happened to still be reachable).
+- Fix the splash screen and header logo not appearing after `pip install orbit-gui`.
+  The image was outside `src/`, so it was left out of the published wheels and
+  sdist. It only appeared in a development checkout, where the file was still
+  reachable.
 
 ### 0.1.0
 

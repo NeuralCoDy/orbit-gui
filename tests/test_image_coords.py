@@ -1,8 +1,6 @@
-"""scene_pos_to_pixel/pixel_to_data_pos must stay correct under BOTH
-pyqtgraph imageAxisOrder conventions -- instantiating movieslider's
-MovieSliderWidget anywhere earlier in the process silently flips the
-global default from 'col-major' to 'row-major', which is exactly the
-bug these functions exist to be robust against (see image_coords.py's
+"""scene_pos_to_pixel and pixel_to_data_pos must be correct under both pyqtgraph
+imageAxisOrder settings. Creating movieslider's MovieSliderWidget anywhere earlier in the
+process changes the global setting from 'col-major' to 'row-major' (see image_coords.py's
 module docstring).
 """
 
@@ -28,17 +26,16 @@ class _FakeImageItem:
 
 
 def _real_view_box() -> pg.ViewBox:
-    """A ViewBox with actual widget geometry -- a bare pg.ViewBox() with no
-    parent widget has degenerate scene<->view mapping (everything resolves
-    to (0,0)), so scene_pos_to_pixel needs a real GraphicsView to test
-    against, same as the app's own image views."""
+    """A ViewBox with real widget geometry. A bare pg.ViewBox() with no parent widget maps
+    every scene position to (0, 0), so scene_pos_to_pixel needs a real GraphicsView, as in
+    the app's image views."""
     widget = pg.GraphicsLayoutWidget()
     view_box = widget.addViewBox()
     widget.resize(400, 300)
     widget.show()
     QApplication.processEvents()
     view_box.setRange(xRange=(0, 100), yRange=(0, 100), padding=0)
-    view_box._test_widget_ref = widget  # keep the parent widget alive -- otherwise GC deletes the underlying C++ ViewBox
+    view_box._test_widget_ref = widget  # keep the parent widget alive, or garbage collection deletes the C++ ViewBox
     return view_box
 
 

@@ -1,6 +1,6 @@
-"""Shared "this was already done, redo it anyway?" confirmation -- used
-wherever a tab detects it's about to repeat identical work (see
-StageTab._apply and LoadTab._begin_load).
+"""Shared "this was already done, redo it anyway?" confirmation. Used wherever a tab
+detects that it is about to repeat identical work (e.g. StageTab._apply,
+LoadTab._begin_load and SourceExtractionTab).
 """
 
 from __future__ import annotations
@@ -9,9 +9,8 @@ from PySide6.QtWidgets import QMessageBox, QWidget
 
 
 def confirm_recompute(parent: QWidget, message: str) -> bool:
-    """Yes/No dialog defaulting to No -- skipping unchanged work is the
-    whole point of the check calling this, so redoing it should be a
-    deliberate override, not the path of least resistance."""
+    """Yes/No dialog that defaults to No. The caller's check exists to skip repeated work,
+    so redoing it should take a deliberate click. Returns True if the user chose Yes."""
     return (
         QMessageBox.question(
             parent, "Already done", f"{message} Recompute anyway?",

@@ -28,7 +28,7 @@ def test_load_volumetric_movie_full_load_matches_original_shape_and_values(tmp_p
 
     movie = load_volumetric_movie(path)
 
-    assert movie.shape == (3, 4, 5, 6)  # (T, L, W, D), astropy's own axis handling, not reversed
+    assert movie.shape == (3, 4, 5, 6)  # (T, L, W, D) as astropy returns it, not reversed
     assert not is_memmap(movie)
     np.testing.assert_allclose(np.asarray(movie, dtype=np.float32), original)
 
@@ -53,10 +53,9 @@ def test_load_volumetric_movie_rejects_a_non_4d_file(tmp_path):
 
 
 def test_load_volumetric_movie_mmap_falls_back_with_warning_for_unmappable_dtype(tmp_path):
-    # Unsigned dtypes get a BZERO/BSCALE header offset that astropy
-    # itself refuses to memory-map (see fits_io.py) -- confirmed the
-    # same limitation applies when reading an externally-provided file,
-    # not just ones this app wrote itself.
+    # Unsigned dtypes are stored with a BZERO/BSCALE header offset, which
+    # astropy refuses to memory-map (see fits_io.py). The same limit applies
+    # to files written outside this app.
     path = tmp_path / "volume_uint16.fits"
     original = np.arange(2 * 3 * 4 * 5, dtype=np.uint16).reshape(2, 3, 4, 5)
     fits.PrimaryHDU(data=original).writeto(path, overwrite=True)
@@ -79,8 +78,8 @@ def test_load_volumetric_movie_preserves_dtype_values_for_integer_data(tmp_path)
 
 
 def _write_tiff_stacks(folder, volumes):
-    """``volumes`` is (T, D, L, W) -- writes one multi-page TIFF file
-    per timepoint, each holding that timepoint's D pages."""
+    """Writes one multi-page TIFF file per timepoint, each holding that
+    timepoint's D pages. ``volumes`` is (T, D, L, W)."""
     tifffile = pytest.importorskip("tifffile")
     folder.mkdir(exist_ok=True)
     for t, vol in enumerate(volumes):

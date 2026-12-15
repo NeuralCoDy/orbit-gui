@@ -14,31 +14,26 @@ from orbit.cnmf_e_background import (
 
 
 def test_zoom_chunk_frames_keeps_the_temporarys_own_size_roughly_constant_across_fov_sizes():
-    # predict_ring_model_background's own upsample processes a chunk of
-    # frames at a time so its temporary's own memory stays bounded
-    # regardless of field-of-view size (H * width_ds * chunk_size held
-    # near _ZOOM_CHUNK_ELEMENTS, the exact configuration profiling
-    # measured -- see that constant's own comment) -- a much bigger FOV
-    # should get a proportionally SMALLER chunk automatically, not the
-    # same chunk size (which would make the temporary itself grow
-    # unbounded with FOV size instead).
+    # predict_ring_model_background upsamples a chunk of frames at a time so its temporary
+    # array stays bounded for any field-of-view (FOV) size. H * width_ds * chunk_size is
+    # held near _ZOOM_CHUNK_ELEMENTS, the profiled configuration (see that constant's
+    # comment). A much bigger FOV should get a proportionally smaller chunk. A fixed chunk
+    # size would let the temporary grow without bound as the FOV grows.
     small = _zoom_chunk_frames(height=128, width_ds=32)
     baseline = _zoom_chunk_frames(height=256, width_ds=64)
     large = _zoom_chunk_frames(height=1024, width_ds=256)
 
-    assert baseline == 50  # the exact profiled/measured configuration
+    assert baseline == 50  # the profiled configuration
     assert small > baseline > large
-    # each dimension is held near _ZOOM_CHUNK_ELEMENTS, not exactly equal
-    # to it (integer division), so allow a small amount of slack either
-    # side rather than requiring an exact match.
+    # Integer division keeps each product near _ZOOM_CHUNK_ELEMENTS but not equal to it,
+    # so allow up to one frame's worth of elements either side.
     for height, width_ds, chunk in ((128, 32, small), (256, 64, baseline), (1024, 256, large)):
         assert abs(height * width_ds * chunk - _ZOOM_CHUNK_ELEMENTS) <= height * width_ds
 
 
 def test_zoom_chunk_frames_never_returns_less_than_one():
-    # An enormous field of view shouldn't make this divide down to 0 --
-    # a chunk size of 0 would make predict_ring_model_background's own
-    # loop never advance.
+    # An enormous FOV must not make the chunk size 0, or predict_ring_model_background's
+    # loop would never advance.
     assert _zoom_chunk_frames(height=100_000, width_ds=100_000) >= 1
 
 
@@ -88,10 +83,9 @@ def test_fit_ring_weights_shapes():
 
 
 def test_fit_ring_weights_recovers_a_known_linear_ring_relationship():
-    # Every non-neuron pixel's trace is EXACTLY 0.6*source_a + 0.3*source_b
-    # (plus tiny noise) -- any of a pixel's ring neighbors carries the
-    # same underlying signal, so the fitted prediction should closely
-    # match the true (noise-free) relationship, not just correlate.
+    # Every non-neuron pixel's trace is exactly 0.6*source_a + 0.3*source_b plus tiny
+    # noise. Each of a pixel's ring neighbors contains the same underlying signal, so the
+    # fitted prediction should closely match the noise-free trace, not just correlate.
     residual = _shared_source_residual(height=20, width=20, n_frames=300)
     neuron_mask = np.zeros((20, 20), dtype=bool)
     offsets = ring_offsets(2, 4)
@@ -99,7 +93,7 @@ def test_fit_ring_weights_recovers_a_known_linear_ring_relationship():
     weights, valid_mask = fit_ring_weights(residual, neuron_mask, offsets, max_fit_frames=300, ridge=1e-3)
     predicted = predict_ring_background(residual, weights, valid_mask, offsets)
 
-    # interior pixels only -- edge pixels have an incomplete ring
+    # interior pixels only, because edge pixels have an incomplete ring
     interior_pred = predicted[6:14, 6:14, :]
     interior_true = residual[6:14, 6:14, :]
     corr = np.corrcoef(interior_pred.ravel(), interior_true.ravel())[0, 1]
@@ -149,9 +143,9 @@ def test_ring_model_background_shape_is_full_resolution_regardless_of_downsampli
 
 
 def test_ring_model_background_end_to_end_recovers_ring_structured_background():
-    # A background that's genuinely spatially-varying (several localized
-    # smooth "sources", not one global rank-1 field), plus a bright
-    # compact "neuron" blob excluded from the fit via neuron_mask.
+    # A spatially varying background (several localized smooth sources, not one global
+    # rank-1 field), plus a bright compact "neuron" blob excluded from the fit by
+    # neuron_mask.
     height, width, n_frames = 40, 40, 200
     rng = np.random.default_rng(0)
     yy, xx = np.mgrid[0:height, 0:width]
@@ -175,7 +169,7 @@ def test_ring_model_background_end_to_end_recovers_ring_structured_background():
 
     # Compare away from the neuron and away from the edges (incomplete rings).
     mask = np.ones((height, width), dtype=bool)
-    mask[14:27, 14:27] = False  # neuron + its immediate surroundings
+    mask[14:27, 14:27] = False  # neuron and its immediate surroundings
     mask[:6, :], mask[-6:, :], mask[:, :6], mask[:, -6:] = False, False, False, False
 
     corr = np.corrcoef(predicted[mask].ravel(), true_background[mask].ravel())[0, 1]

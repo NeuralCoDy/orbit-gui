@@ -47,7 +47,7 @@ def test_view_movie_button_enabled_and_pops_out_a_player_after_loading(tmp_path)
 def test_view_movie_click_before_loading_is_a_noop():
     state = AppState()
     tab = LoadTab(state)
-    tab._on_view_movie_clicked()  # no data loaded yet -- must not raise
+    tab._on_view_movie_clicked()  # no data loaded yet, must not raise
     assert tab._movie_player is None
 
 
@@ -121,7 +121,7 @@ def test_loaded_memmap_movie_is_capped_to_5000_frames_in_the_viewer(tmp_path):
     tab._on_loaded(movie)
 
     assert tab.movie_view.state.movie.shape[-1] == 5000
-    # AppState itself still holds the full (uncapped) memmap -- only the viewer is capped
+    # AppState still holds the full memmap. Only the viewer is capped.
     assert state.original_data.shape[-1] == 5200
 
 
@@ -180,7 +180,7 @@ def test_somatic_1p_and_2p_checkbox_labels_are_1p_somatic_and_2p_somatic():
     tab = LoadTab(state)
     assert tab._modality_checks["somatic_1p"].text() == "1P-Somatic"
     assert tab._modality_checks["somatic_2p"].text() == "2P-Somatic"
-    # Existing labels stay byte-identical after the checkbox-loop refactor.
+    # Existing labels must not change.
     assert tab._modality_checks["dendrites"].text() == "Dendrites"
 
 
@@ -283,7 +283,7 @@ def test_volumetric_folder_load_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "orbitapp.tabs.load_tab.VolumetricLoadDialog.exec", lambda self: QDialog.DialogCode.Accepted
     )
-    # default dialog selection is "one volume per stack" -- no need to touch mode/depth
+    # default dialog selection is "one volume per stack", so mode/depth need no change
 
     loaded = []
     tab.data_loaded.connect(lambda: loaded.append(1))

@@ -35,9 +35,8 @@ def test_threshold_footprint_handles_all_zero_input():
 
 
 def test_threshold_footprint_3d_drops_low_weights_and_keeps_the_peak_component():
-    # A genuine 3D footprint (GraFT's volumetric patches) -- the same
-    # cleanup, but connectivity must be checked in 3D (26-connected),
-    # not by silently reusing the 2D 8-connected structure.
+    # A 3D footprint (as in GraFT's volumetric patches). Same cleanup, but connectivity must
+    # be checked in 3D (26-connected), not with the 2D 8-connected structure.
     footprint = np.zeros((10, 10, 10))
     footprint[3:6, 3:6, 3:6] = 1.0  # the "real" blob
     footprint[8, 8, 8] = 0.01  # a disconnected, low-weight noise voxel elsewhere
@@ -49,9 +48,9 @@ def test_threshold_footprint_3d_drops_low_weights_and_keeps_the_peak_component()
 
 
 def test_threshold_footprint_3d_only_keeps_the_component_touching_the_peak():
-    # Two separate same-weight blobs -- only the one containing the
-    # global peak pixel should survive, confirming 3D connectivity (not
-    # 2D connectivity applied slice-by-slice) decides what's "connected".
+    # Two separate blobs of equal weight. Only the one containing the global peak voxel
+    # should survive, which confirms that connectivity is computed in 3D and not slice by
+    # slice in 2D.
     footprint = np.zeros((12, 12, 12))
     footprint[1:4, 1:4, 1:4] = 1.0
     footprint[7:10, 7:10, 7:10] = 1.0
@@ -85,13 +84,11 @@ def test_update_spatial_components_shapes_and_nonnegative():
 
 
 def test_update_spatial_components_matches_per_pixel_scipy_nnls():
-    # update_spatial_components batches pixels sharing an identical
-    # candidate set into one graft.solvers.solve_nonneg_qp_batch call
-    # (see its own docstring) instead of scipy.optimize.nnls per pixel --
-    # this pins that batched reformulation to the original brute-force
-    # per-pixel solve, on a layout with genuinely overlapping search
-    # disks (so more than one candidate-set group is actually exercised,
-    # unlike the well-separated-blobs case above).
+    # update_spatial_components groups pixels with the same candidate set into one
+    # graft.solvers.solve_nonneg_qp_batch call (see its docstring) instead of calling
+    # scipy.optimize.nnls per pixel. This checks the batched version against the per-pixel
+    # solve. The search disks overlap, so more than one candidate-set group is tested
+    # (unlike the well-separated blobs above).
     from scipy.optimize import nnls
 
     from orbit.cnmf import _centroid
@@ -110,9 +107,9 @@ def test_update_spatial_components_matches_per_pixel_scipy_nnls():
         movie, footprints, traces, background_temporal, search_radius=6
     )
 
-    # Must match update_spatial_components' own centroid computation exactly
-    # -- an approximate/rounded stand-in shifts which candidate set a
-    # near-boundary pixel falls into and produces false mismatches.
+    # Must match update_spatial_components' centroid computation exactly. A rounded
+    # approximation changes which candidate set a pixel near a disk boundary falls into
+    # and produces false mismatches.
     centroids = np.array([_centroid(f) for f in footprints])
     row_lo, row_hi = 4, 36
     col_lo, col_hi = 4, 36
@@ -151,12 +148,10 @@ def test_update_temporal_components_shapes_and_spikes_nonnegative():
 
 
 def test_update_temporal_components_background_matches_lstsq_with_two_bg_components():
-    # update_temporal_components solves for background_temporal via
-    # normal equations (a small (n_bg, n_bg) solve) instead of
-    # np.linalg.lstsq on the full (P, n_bg) system, for speed -- pins
-    # that against lstsq's own answer on the exact residual
-    # update_temporal_components itself produces, with n_bg=2 (not just
-    # the GUI's default 1) to exercise a real multi-component solve.
+    # For speed, update_temporal_components solves for background_temporal with the normal
+    # equations (a small (n_bg, n_bg) system) instead of np.linalg.lstsq on the full
+    # (P, n_bg) system. This checks it against lstsq on the same residual. Uses n_bg=2
+    # (not the GUI's default of 1) to test a solve with more than one component.
     movie = _synthetic_cell_movie()
     footprints = np.zeros((2, 30, 30))
     footprints[0, 5:10, 5:10] = 1.0
@@ -224,9 +219,9 @@ def test_cnmf_source_extraction_recovers_both_synthetic_blobs():
 
 
 def test_cnmf_source_extraction_traces_are_measured_not_the_oasis_reconstruction():
-    # ROI.trace should be the actual masked-mean signal from the movie
-    # (matching every other extraction method's convention), not OASIS's
-    # denoised/reconstructed calcium -- a model fit, not the measurement.
+    # ROI.trace should be the mean of the movie over the ROI mask, as for every other
+    # extraction method. It should not be OASIS's denoised calcium trace, which is a model
+    # fit and not the measurement.
     movie = _synthetic_cell_movie()
 
     result = cnmf_source_extraction(
@@ -267,10 +262,9 @@ def test_patch_cnmf_source_extraction_finds_cells_in_separate_patches():
 
 
 def test_patch_cnmf_source_extraction_merges_a_component_straddling_a_patch_boundary():
-    # A cell dead-center in the frame straddles the boundary between any
-    # patch split; merge_overlapping_components should collapse the
-    # duplicate detections from adjacent/overlapping patches into one
-    # component rather than leaving two overlapping ROIs for the same cell.
+    # A cell at the center of the frame crosses the boundary of any patch split.
+    # merge_overlapping_components should merge the duplicate detections from overlapping
+    # patches into one component instead of leaving two ROIs for the same cell.
     movie = _synthetic_multi_cell_movie(90, 60, [(45, 30)], radius=6.0)
 
     result = patch_cnmf_source_extraction(

@@ -3,9 +3,8 @@ import pytest
 
 from orbit.candidate_ranking import rank_candidates
 
-# A toy score_components: every candidate carries its own "good" and
-# "bad" numbers directly, so a test can set up exact scores without any
-# domain-specific metrics getting in the way.
+# A toy score_components: each candidate contains its own "good" and "bad" numbers, so a
+# test can set exact scores without any domain-specific metrics.
 _WEIGHTS = {"good": 1.0, "bad": 1.0}
 
 

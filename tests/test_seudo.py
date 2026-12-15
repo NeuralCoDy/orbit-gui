@@ -87,7 +87,7 @@ def test_fista_nonneg_weighted_l1_recovers_a_sparse_nonneg_solution():
     x_true = np.zeros(n)
     x_true[[2, 5]] = [3.0, 1.5]
     b = A(x_true)
-    lam = np.full(n, 0.01)  # tiny penalty -- recover x_true closely
+    lam = np.full(n, 0.01)  # tiny penalty, so x_hat should be close to x_true
 
     x_hat, _n_iter, _L = fista_nonneg_weighted_l1(A, At, b, lam, np.zeros(n), tol=1e-6, max_iter=2000)
 
@@ -96,13 +96,12 @@ def test_fista_nonneg_weighted_l1_recovers_a_sparse_nonneg_solution():
 
 
 def _overlapping_cells_scenario(height=30, width=30, n_frames=200, seed=0):
-    """Two overlapping cells: cell 0 has its own real transient plus a
-    "false transient" caused by cell 1's activity bleeding into its
-    plain masked-mean trace through the overlap region; cell 1 has only
-    its own real transient. Boolean masks are Gaussian-blurred into
-    continuous profiles -- required for the correlation classifier to be
-    well-defined (a hard-edged binary mask, cropped to its own support,
-    has zero within-support variance)."""
+    """Two overlapping cells. Cell 0 has its own real transient plus a "false
+    transient" from cell 1's activity leaking into its masked-mean trace
+    through the overlap region. Cell 1 has only its own real transient.
+    The boolean masks are Gaussian-blurred into continuous profiles because
+    the correlation classifier needs them: a hard-edged binary mask cropped
+    to its support has zero variance within that support."""
     rng = np.random.default_rng(seed)
     mask_a = np.zeros((height, width))
     mask_a[6:14, 6:14] = 1.0
@@ -157,7 +156,7 @@ def test_compute_transient_info_finds_two_transients_for_the_contaminated_cell()
 
     ti0 = se.tc_default["transient_info"][0]
     ti1 = se.tc_default["transient_info"][1]
-    assert ti0["times"].shape[0] == 2  # its own event + the bleed-in from cell 1
+    assert ti0["times"].shape[0] == 2  # its own event + the one leaked in from cell 1
     assert ti1["times"].shape[0] == 1
     assert ti0["shapes"] is not None
     assert ti0["shapes"].shape[2] == 2
@@ -165,8 +164,8 @@ def test_compute_transient_info_finds_two_transients_for_the_contaminated_cell()
 
 def test_auto_classify_distinguishes_real_from_contaminated_transient():
     # Regression test for the core SEUDO use case: cell 0's own transient
-    # should classify true, its contaminated (bleed-in from cell 1)
-    # transient should classify false.
+    # should be classified true, and the transient leaked in from cell 1
+    # should be classified false.
     se = _overlapping_cells_scenario()
     se.compute_transient_info("default")
 

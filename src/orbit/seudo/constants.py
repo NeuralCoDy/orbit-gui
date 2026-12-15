@@ -1,8 +1,8 @@
 """Classification values and display colors, ported from the `seudo`
-package's constants.py (itself a port of static helpers scattered through
-SEUDO's MATLAB @seudo/seudo.m: getClassValue/getClassName, valTrue/
-valFalse/valMix/valUnc, pickColor) plus the classification-cycle rule from
-seudoClassifyTransients.m's updateClassification.
+package's constants.py. That file ports static helpers from SEUDO's MATLAB
+@seudo/seudo.m (getClassValue/getClassName, valTrue/valFalse/valMix/valUnc,
+pickColor). The classification cycle comes from updateClassification in
+seudoClassifyTransients.m.
 """
 
 from __future__ import annotations

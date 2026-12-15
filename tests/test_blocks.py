@@ -23,9 +23,9 @@ def test_iter_axis_slices_max_block_caps_the_byte_budget_derived_step():
 
 
 def test_iter_axis_slices_byte_budget_still_applies_under_a_generous_max_block():
-    # the reverse: a small byte budget must still win even with a large max_block cap
-    # -- other_elems=100_000 * itemsize=8 already exceeds target_bytes=1024, so the
-    # budget floors the step to 1, well under the generous max_block=500 cap.
+    # The reverse: a small byte budget must still win over a large max_block cap. One
+    # slice along axis 0 holds 100_000 elements of 8 bytes, which already exceeds
+    # target_bytes=1024, so the step drops to 1, well under max_block=500.
     slices = list(iter_axis_slices((1000, 100_000), 0, target_bytes=1024, itemsize=8, max_block=500))
     assert all(sl.stop - sl.start == 1 for sl in slices)
     assert len(slices) == 1000
@@ -34,7 +34,7 @@ def test_iter_axis_slices_byte_budget_still_applies_under_a_generous_max_block()
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32, np.float64])
 def test_chunked_median_matches_plain_numpy_across_a_chunk_boundary(dtype):
     rng = np.random.default_rng(0)
-    H = 340  # spans multiple default (150-pixel) blocks
+    H = 340  # spans several default 150-pixel blocks
     arr = (rng.random((H, 3, 11)) * 200).astype(dtype)
 
     got = chunked_median(arr, axis=2)
@@ -84,7 +84,7 @@ def test_chunked_median_out_dtype_override_forces_that_dtype():
 
 
 def test_chunked_median_max_block_none_still_bounded_by_the_byte_budget():
-    # motion_correction passes max_block=None -- the byte budget alone must still chunk.
+    # motion_correction passes max_block=None, so the byte budget alone must still split the array.
     rng = np.random.default_rng(7)
     arr = (rng.random((500, 4, 4)) * 200).astype(np.float32)
     np.testing.assert_array_equal(

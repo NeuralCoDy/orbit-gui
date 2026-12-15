@@ -1,10 +1,8 @@
-"""Popup shown when loading a folder of TIFF files as volumetric (Load
-tab's "Volumetric" toggle) data -- resolves an ambiguity a folder of
-TIFFs has that a single 4D FITS file doesn't: whether each file is its
-own timepoint's whole volume, or the files together form one
-continuous stream of depth-slices to be chopped up (see
-orbitapp.volumetric_io.load_volumetric_tiff_folder, which this dialog's
-mode()/depth() feed directly).
+"""Popup shown when loading a folder of TIFF files as volumetric data (the Load tab's
+"Volumetric" toggle). A single 4D FITS file has an unambiguous layout, but a folder of
+TIFFs does not. Each file may hold one whole volume for one time point, or the files
+together may form one continuous stream of depth slices to be split into volumes. This
+dialog's mode() and depth() are passed to orbitapp.volumetric_io.load_volumetric_tiff_folder.
 """
 
 from __future__ import annotations

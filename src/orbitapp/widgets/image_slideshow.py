@@ -1,9 +1,7 @@
-"""Reusable image-stack slideshow: one view, prev/next through a
-(H, W, K) stack -- e.g. the top-K spatial PC maps in Motion Correction,
-or any future stage that wants to browse a small set of per-component
-images rather than show them all at once. "View Large" pops the whole
-stack out into a MovieSliderWidget, treating components as "frames" so
-they can be scrubbed/played at full size with its own controls.
+"""Reusable image-stack slideshow: one view with prev/next buttons that step through an
+(H, W, K) stack, e.g. the top-K spatial principal-component (PC) maps in Motion
+Correction. "View Large" opens the whole stack in a MovieSliderWidget, with each component
+as one frame, so the user can scrub or play through them at full size.
 """
 
 from __future__ import annotations

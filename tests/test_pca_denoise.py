@@ -43,10 +43,9 @@ def test_pca_denoise_block_shape_and_low_rank_recovery():
 
 
 def test_pca_denoise_single_block_matches_pca_denoise_block_directly():
-    # A movie smaller than block_size/block_frames collapses to exactly
-    # one block (see test_patches.py) -- pca_denoise should then give
-    # the identical result to calling pca_denoise_block directly, with
-    # no blending involved.
+    # A movie smaller than block_size/block_frames is a single block (see
+    # test_patches.py). pca_denoise should then match pca_denoise_block
+    # exactly, with no blending between blocks.
     height, width, n_frames = 20, 20, 80
     _signal, noisy = _synthetic_low_rank_movie(height, width, n_frames, rank=2, noise_std=0.4)
 
@@ -68,8 +67,8 @@ def test_pca_denoise_tiles_and_blends_a_movie_larger_than_one_block():
 
     assert denoised.shape == noisy.shape
     assert np.isfinite(denoised).all()
-    # Denoising (even split across multiple blended blocks) should still
-    # recover the underlying low-rank signal better than doing nothing.
+    # Denoising split across several blended blocks should still recover the
+    # underlying low-rank signal better than doing nothing.
     assert np.linalg.norm(denoised - signal) < np.linalg.norm(noisy - signal)
 
 

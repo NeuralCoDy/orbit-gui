@@ -224,10 +224,9 @@ def test_on_modality_changed_restricts_method_combo_to_rigid_when_volumetric():
 
 
 def test_on_modality_changed_disables_compare_and_sweep_without_a_reload():
-    # Regression check: toggling Volumetric on/off (app.py's wiring)
-    # calls on_modality_changed directly, with no accompanying
-    # on_data_loaded -- both buttons must react to that alone, not just
-    # to a fresh load.
+    # Regression check: toggling Volumetric on/off (app.py's wiring) calls
+    # on_modality_changed with no on_data_loaded. Both buttons must react to
+    # that call alone, not only to a fresh load.
     state = AppState()
     state.load("movie.tif", gaussian_filter(np.random.default_rng(5).standard_normal((10, 10, 12)), (1, 1, 0)))
     tab = MotionCorrectionTab(state)
@@ -298,17 +297,16 @@ def test_volumetric_commit_of_a_memmap_movie_produces_a_4d_fits_memmap(tmp_path)
 
 
 class _FakeRankingDialog:
-    """Stands in for MethodComparisonDialog/ParameterSweepDialog -- the
-    real ones' exec() would block on a real event loop waiting for a
-    user click. Captures what the tab built the dialog with, and exec()
-    returns as if the user either picked ``accept_row`` (None = closed
-    without picking)."""
+    """Stands in for MethodComparisonDialog/ParameterSweepDialog, whose
+    exec() would block waiting for a user click. Records what the tab built
+    the dialog with. exec() returns as if the user picked ``accept_row``, or
+    closed the dialog without picking when ``accept_row`` is None."""
 
     last_instance: "_FakeRankingDialog | None" = None
 
     def __init__(self, ranked, extra, parent=None, accept_row=None):
         self.ranked = ranked
-        self.extra = extra  # method_labels (comparison) or method_label (sweep) -- unused by these tests
+        self.extra = extra  # method_labels (comparison) or method_label (sweep); unused by these tests
         self.selected_candidate = None
         self._accept_row = accept_row
         type(self).last_instance = self
@@ -356,7 +354,7 @@ def test_compare_methods_runs_all_three_defaults_and_ranks_them(monkeypatch):
     assert {c["method_key"] for c in ranked} == {"rigid", "patch", "patchwarp"}
     assert sorted(c["rank"] for c in ranked) == [1, 2, 3]
     assert all("registered" not in c for c in ranked)  # movie-shaped fields stripped
-    assert tab.compare_btn.isEnabled()  # re-enabled once the dialog's been shown
+    assert tab.compare_btn.isEnabled()  # re-enabled once the dialog has been shown
     assert tab.commit_controls.apply_btn.isEnabled()
 
 
@@ -404,30 +402,29 @@ def test_compare_methods_disables_and_restores_commit_based_on_the_pending_candi
     assert not tab.commit_controls.commit_btn.isEnabled()  # a second worker must not share busy_bar concurrently
     _wait(tab._compare_worker, timeout=30000)
 
-    # Comparing methods never touches _pending_result -- the earlier Apply
-    # candidate is still exactly what it was, so Commit goes back to enabled.
+    # Comparing methods never touches _pending_result. The earlier Apply
+    # candidate is unchanged, so Commit is enabled again.
     assert tab.commit_controls.commit_btn.isEnabled()
 
 
 def test_compare_finished_does_not_hardcode_enabled_if_state_changed_mid_run():
-    # Regression check: the compare worker's own finished/failed handlers
-    # must recompute _method_tools_available() rather than unconditionally
-    # re-enabling compare_btn, or a volumetric toggle (or a data reset)
-    # that happens to land while a comparison is still running would be
-    # silently overwritten the moment it finishes.
+    # Regression check: the compare worker's finished/failed handlers must
+    # recompute _method_tools_available() instead of always re-enabling
+    # compare_btn. Otherwise a volumetric toggle (or a data reset) made while
+    # a comparison is running would be silently undone when it finishes.
     state = AppState()
     state.load("movie.tif", _comparison_movie())
     tab = MotionCorrectionTab(state)
     tab.on_data_loaded()
     tab.compare_btn.setEnabled(False)  # as _compare_methods would leave it mid-run
 
-    state.volumetric = True  # flips while the (simulated) comparison is "in flight"
+    state.volumetric = True  # flips while the (simulated) comparison is still running
     tab._restore_controls_after_background_job()
 
     assert not tab.compare_btn.isEnabled()  # must reflect current state, not snap back to True
 
 
-# -- Parameter sweep (orbit.motion_sweep) -------------------------------
+# -- Parameter sweep (orbit.parameter_sweep) ----------------------------
 
 
 def test_sweep_parameters_runs_the_selected_methods_sweep_and_ranks_it(monkeypatch):
@@ -442,7 +439,7 @@ def test_sweep_parameters_runs_the_selected_methods_sweep_and_ranks_it(monkeypat
 
     tab._sweep_parameters()
     assert not tab.sweep_btn.isEnabled()  # disabled while the sweep runs
-    assert not tab.compare_btn.isEnabled()  # the other background-job button, too (shares busy_bar)
+    assert not tab.compare_btn.isEnabled()  # the other background-job button too (shares busy_bar)
     _wait(tab._sweep_worker, timeout=60000)
 
     ranked = _FakeSweepDialog.last_instance.ranked
@@ -475,12 +472,11 @@ def test_sweep_parameters_use_these_params_adopts_the_winner_via_restore_params(
 
 
 def test_sweep_parameters_for_patchwarp_translates_algorithm_kwargs_to_widget_names(monkeypatch):
-    # Regression check: _SWEEP_SPECS is in motion_correct's own kwarg
-    # names, and PatchWarp's own names (grid_size, rigid_max_shift,
-    # rigid_n_iter) disagree with this tab's widget-facing ones
-    # (patchwarp_grid, max_shift, n_iter) -- restore_params alone would
-    # silently drop them without _sweep_params_to_widget_params's
-    # translation (see motion_correction_tab.py).
+    # Regression check: _SWEEP_SPECS uses motion_correct's keyword names.
+    # PatchWarp's names (grid_size, rigid_max_shift, rigid_n_iter) differ
+    # from this tab's widget names (patchwarp_grid, max_shift, n_iter).
+    # Without the renaming in _sweep_params_to_widget_params (see
+    # motion_correction_tab.py), restore_params would silently drop them.
     _patch_dialog(monkeypatch, "ParameterSweepDialog", _FakeSweepDialog, accept_row=0)
 
     state = AppState()
@@ -501,11 +497,10 @@ def test_sweep_parameters_for_patchwarp_translates_algorithm_kwargs_to_widget_na
 
 
 def test_sweep_specs_translate_to_keys_restore_params_recognizes():
-    # Guards against _SWEEP_SPECS (or _PATCHWARP_SWEEP_TO_WIDGET_KEYS)
-    # drifting from what restore_params actually knows how to set --
-    # a param added to a _SWEEP_SPECS entry with no matching widget
-    # would otherwise show up fine in the sweep results table but
-    # silently fail to load when the user adopts it.
+    # Guards against _SWEEP_SPECS (or _PATCHWARP_SWEEP_TO_WIDGET_KEYS) going
+    # out of sync with what restore_params can set. A param added to a
+    # _SWEEP_SPECS entry with no matching widget would appear in the sweep
+    # results table but silently fail to load when the user adopts it.
     from orbitapp.tabs.motion_correction_tab import _SWEEP_SPECS, _sweep_params_to_widget_params
 
     state = AppState()
@@ -595,10 +590,10 @@ def test_commit_metrics_omit_adoption_info_if_a_parameter_changed_after_adopting
 
 def test_commit_metrics_omit_adoption_info_after_committing_and_applying_again_unchanged(monkeypatch):
     # Regression check: Commit replaces state.active_data() with the
-    # just-corrected movie, so clicking Apply again afterward -- even
-    # with every widget untouched -- runs against different data. The
-    # staleness guard has to catch this via movie identity, not just by
-    # comparing parameter values (which would look unchanged).
+    # corrected movie, so clicking Apply again afterward runs on different
+    # data even with every widget untouched. The staleness check must
+    # compare movie identity, not only parameter values (which are
+    # unchanged).
     _patch_dialog(monkeypatch, "MethodComparisonDialog", _FakeComparisonDialog, accept_row=0)
 
     state = AppState()
@@ -624,10 +619,10 @@ def test_commit_metrics_omit_adoption_info_after_committing_and_applying_again_u
 
 
 def test_adopted_provenance_cleared_when_modality_toggles_to_volumetric(monkeypatch):
-    # Regression check: on_modality_changed switches Apply onto an
-    # entirely different (3D rigid) code path without reloading data, so
-    # a candidate adopted beforehand no longer describes what Apply is
-    # about to run -- same reasoning _on_data_reset already applies.
+    # Regression check: on_modality_changed switches Apply to a different
+    # code path (3D rigid) without reloading data. A candidate adopted
+    # beforehand no longer describes what Apply will run, the same case
+    # _on_data_reset handles.
     _patch_dialog(monkeypatch, "MethodComparisonDialog", _FakeComparisonDialog, accept_row=0)
 
     state = AppState()
@@ -661,9 +656,8 @@ def test_commit_metrics_omit_adoption_info_when_nothing_was_ever_adopted():
 
 
 def test_turning_volumetric_off_leaves_the_2d_path_unaffected(tmp_path):
-    # A regression check for the core constraint this whole feature was
-    # built under: with the toggle off, Apply/Commit behave exactly as
-    # they did before any volumetric code existed.
+    # With the Volumetric toggle off, Apply/Commit must run the plain 2D path,
+    # unaffected by the volumetric code.
     state = AppState()
     movie = gaussian_filter(np.random.default_rng(2).standard_normal((10, 10, 12)), (1, 1, 0))
     state.load("movie.tif", movie)

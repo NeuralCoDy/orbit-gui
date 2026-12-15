@@ -8,8 +8,9 @@ import numpy as np
 
 
 def robust_std(data: np.ndarray) -> np.ndarray:
-    """Median-absolute-deviation standard deviation estimate, rescaled to
-    match ordinary std for normally-distributed data. NaNs ignored."""
+    """Standard deviation estimated from the median absolute deviation (MAD).
+    The MAD is divided by 0.674 so it equals the ordinary standard deviation
+    for normally distributed data. NaNs are ignored."""
     data = np.asarray(data, dtype=float)
     if data.size == 0:
         return np.array([])

@@ -13,8 +13,9 @@ def compute_roi_coms(rois: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
     Returns:
         coms: (R, 2) array, each row [comX, comY].
-        outer_bounds: (R, 4) array, each row [y0, y1, x0, x1] -- 0-indexed
+        outer_bounds: (R, 4) array, each row [y0, y1, x0, x1], the 0-indexed
             inclusive bounds of the nonzero region ([0, 0, 0, 0] if empty).
+        Weights are |roi|. An empty ROI has a NaN center of mass.
     """
     rois = np.asarray(rois)
     if rois.ndim == 2:

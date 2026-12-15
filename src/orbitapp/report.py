@@ -1,10 +1,8 @@
-"""Generates a LaTeX report of the currently committed pipeline (steps,
-governing equations, parameters, validation metrics) and compiles it to
-PDF via a system LaTeX toolchain (pdflatex) -- see the header bar's
-"Generate Report" button (orbitapp.app._on_generate_report_clicked).
-
-Text/tables/equations only -- no embedded figures (a possible future
-addition once this structure is settled).
+"""Generates a LaTeX report of the committed pipeline (steps, equations,
+parameters, validation metrics) and compiles it to PDF with the system's
+pdflatex. Called from the header bar's "Generate Report" button
+(orbitapp.app.MainWindow._on_generate_report_clicked). The report has text,
+tables and equations, and no figures.
 """
 
 from __future__ import annotations
@@ -61,11 +59,11 @@ def _dict_table(rows: dict, value_header: str = "Value") -> str:
     return "\n".join(lines)
 
 
-# -- Per-method equations/descriptions, quoted directly from the actual
-# implementation (see orbit/motion_correction.py, orbit/denoising.py,
-# orbit/masking.py, orbit/cnmf.py, orbit/roi_extraction_*.py) -- volumetric
-# 3D variants aren't re-derived separately since the underlying math is
-# the same kernel generalized to (L, W, D), just noted as such in prose.
+# -- Per-method equations and descriptions, taken from the implementations
+# (orbit/motion_correction.py, orbit/denoising.py, orbit/masking.py,
+# orbit/cnmf.py, orbit/roi_extraction_*.py). Volumetric variants use the
+# same math extended to (L, W, D), which the prose notes instead of giving
+# separate equations.
 
 _MOTION_CORRECTION_EQUATIONS = {
     "rigid": (
@@ -241,7 +239,7 @@ _METRIC_NOTES = {
 def _motion_correction_key(label: str) -> str:
     lowered = label.lower()
     if "patchwarp" in lowered.replace(" ", "").replace("-", ""):
-        return "patchwarp"  # checked before "patch" -- "patch" is itself a substring of "patchwarp"
+        return "patchwarp"  # checked first, since "patch" is a substring of "patchwarp"
     if "patch" in lowered:
         return "patch"
     return "rigid"
@@ -254,7 +252,7 @@ def _source_extraction_key(label: str) -> str | None:
         return "correlation"
     if "pcaica" in normalized:
         return "pca_ica"
-    if "cnmfe" in normalized:  # checked before "cnmf" -- "cnmf" is itself a substring of "cnmf-e"/"cnmf_e"
+    if "cnmfe" in normalized:  # checked first, since "cnmf" is a substring of "cnmfe"
         return "cnmf_e"
     if "cnmf" in lowered:
         return "cnmf"
@@ -385,10 +383,10 @@ _POSTAMBLE = "\n\n\\end{document}\n"
 
 
 def generate_report(state: AppState, roi_validation_tab: "ROIValidationTab | None" = None) -> str:
-    """Assembles the full .tex source describing every committed step in
-    state.steps (in commit order), plus a final ROI Validation section
-    (not itself a PipelineStep -- see roi_validation_tab.export_results)
-    if a validation session was actually run."""
+    """Build the .tex source: one section per step in state.steps (in commit
+    order), plus a final ROI Validation section if any validation results
+    exist. ROI Validation is not a PipelineStep; its results come from
+    roi_validation_tab.export_results()."""
     sections = []
     for step in state.steps:
         if step.stage == "load":
@@ -417,12 +415,11 @@ def _parse_latex_error(tex_path: Path) -> str:
 
 
 def render_report(state: AppState, roi_validation_tab: "ROIValidationTab | None", pdf_path: Path) -> Path:
-    """Writes the .tex next to pdf_path (same stem) and compiles it to
-    PDF via pdflatex (run twice, so any cross-references resolve),
-    cleaning up the .aux/.log/.out/.toc files afterward. Raises
-    RuntimeError with a short, specific message (pdflatex missing, or
-    the first "! "-prefixed line of the compile log) rather than a raw
-    subprocess traceback."""
+    """Write the .tex next to pdf_path (same stem) and compile it with
+    pdflatex, run twice so cross-references resolve, then delete the
+    .aux/.log/.out/.toc files. Raises RuntimeError with a short message
+    (pdflatex missing, a timeout, or the first "! " line of the compile log)
+    instead of a subprocess traceback. Returns pdf_path."""
     if shutil.which("pdflatex") is None:
         raise RuntimeError(
             "pdflatex not found on PATH -- install a LaTeX distribution (e.g. TeX Live) to generate a PDF report."

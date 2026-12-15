@@ -97,7 +97,7 @@ def test_consecutive_frames_required_gates_promotion():
     )
     for t in range(8):  # fewer frames than consecutive_frames_required allows
         realSEUDOfit(movie[:, :, t], state)
-    assert state.profiles.shape[2] == 0  # not promoted yet -- hasn't hit the requirement
+    assert state.profiles.shape[2] == 0  # not promoted yet; requirement not met
 
     for t in range(8, movie.shape[-1]):
         realSEUDOfit(movie[:, :, t], state)

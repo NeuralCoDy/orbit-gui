@@ -11,7 +11,7 @@ from orbit.motion_metrics import (
 
 def test_mean_max_intensity_difference_is_negative_when_after_is_dimmer():
     rng = np.random.default_rng(0)
-    before = rng.random((10, 10, 100)) + 1.0  # includes a bright-motion-artifact-like spread
+    before = rng.random((10, 10, 100)) + 1.0  # random intensities in [1, 2)
     after = before * 0.5  # uniformly dimmer max projection
 
     mmd = mean_max_intensity_difference(before, after, bin_size=10)
@@ -74,10 +74,9 @@ def test_mean_correlation_to_reference_with_explicit_reference():
 
 
 def test_mean_correlation_to_reference_is_block_size_independent(monkeypatch):
-    # It sums per-frame correlations a frame-block at a time (see
-    # orbit._blocks); the result must not depend on how the frames are
-    # chunked. Compare the default (one block for this size) against a
-    # forced 4-frame block size.
+    # It sums per-frame correlations one block of frames at a time (see
+    # orbit._blocks). The result must not depend on the block size. Compare
+    # the default (one block at this size) against a forced 4-frame block.
     rng = np.random.default_rng(11)
     movie = (rng.standard_normal((12, 9, 40)) * 30 + 100).astype(np.float32)
 
@@ -113,8 +112,8 @@ def test_spatiotemporal_svd_singular_values_descending():
 
 
 def test_spatiotemporal_svd_concentrates_for_low_rank_movie():
-    # A movie built from a single spatial pattern modulated over time is
-    # exactly rank-1 -- the spectrum should be maximally "tight" (one
+    # A movie built from one spatial pattern modulated over time is exactly
+    # rank-1, so its singular values should be maximally concentrated (one
     # dominant singular value).
     rng = np.random.default_rng(10)
     spatial = rng.random((15, 15))

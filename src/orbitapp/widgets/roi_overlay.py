@@ -1,8 +1,7 @@
-"""Pure-numpy RGBA compositing for the Source Extraction review overlay --
-one distinct color per candidate ROI, alpha modulated by review status
-(accepted/pending/rejected). Kept independent of Qt so the compositing
-math is unit-testable on its own, same pattern as qc_panel.py's
-split_by_kind.
+"""Pure-numpy RGBA compositing for the Source Extraction review overlay. Each candidate
+ROI (region of interest) gets its own color, and its opacity (alpha) is set by review
+status (accepted, pending or rejected). Kept independent of Qt so the compositing can be
+unit-tested on its own.
 """
 
 from __future__ import annotations
@@ -17,8 +16,8 @@ _ALPHA_BY_STATUS = {"accepted": 1.0, "pending": 0.5, "rejected": 0.08}
 
 
 def _roi_color(index: int, total: int) -> tuple[float, float, float]:
-    """Cycles hue around the color wheel so ROIs are visually distinct
-    regardless of how many there are."""
+    """Spaces hues evenly around the color wheel so ROIs stay visually distinct however
+    many there are."""
     hue = (index / max(total, 1)) % 1.0
     return colorsys.hsv_to_rgb(hue, 0.85, 1.0)
 
@@ -34,10 +33,9 @@ def _over(
 
 
 def render_roi_overlay(rois: list[ROI], shape: tuple[int, int]) -> np.ndarray | None:
-    """RGBA (uint8) composite of every ROI's mask -- one color per ROI
-    cycling around the hue wheel, alpha set by review status (full for
-    accepted, medium for pending, faint for rejected so it stays
-    reconsiderable rather than vanishing). None if there's nothing to draw."""
+    """RGBA (uint8) composite of every ROI's mask, one hue per ROI. Alpha is set by review
+    status: full for accepted, half for pending and faint for rejected (so a rejected ROI
+    stays visible for reconsideration). Returns None if there are no ROIs."""
     if not rois:
         return None
 

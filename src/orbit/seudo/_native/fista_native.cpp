@@ -1,24 +1,20 @@
-// Optional compiled accelerator for the per-cell FISTA solve (see
-// ../estimate.py's own module docstring for the surrounding math). A
-// from-scratch C++ port of this project's own fista_nonneg_weighted_l1
-// (../solver.py) -- same backtracking-FISTA algorithm, same stopping
-// criterion -- with the blob-basis convolution (the dominant cost per
-// profiling) done via FFTW, its kernel's transform cached once per cell
-// window and reused across every subsequent frame/iteration, instead of
-// scipy.signal.fftconvolve's per-call dispatch overhead.
+// Optional compiled version of the per-cell FISTA solve (see
+// ../estimate.py's module docstring for the math). A C++ port of this
+// project's own fista_nonneg_weighted_l1 (../solver.py) with the same
+// backtracking FISTA algorithm and stopping criterion. The blob-basis
+// convolution, the largest cost in profiling, runs through FFTW (a C FFT
+// library), with the kernel's transform computed once per cell window and
+// reused for every frame and iteration.
 //
-// This is NOT a build of the upstream `seudo` package's own vendored
-// native accelerator (its _native/vendor/ C++, wrapping Fista::Seudo) --
-// that was tried first and measured slower here at every window size and
-// every l_mode/stop_mode combination (confirmed via direct benchmark: its
-// blob term is a real-space "stamp the kernel at each active pixel"
-// convolution, O(active_pixels * kernel_area) per gradient evaluation,
-// asymptotically worse than FFT-based convolution at these window sizes,
-// and the gap widens as the window grows). Porting orbit-gui's own
-// already-verified-fast Python algorithm to C++ instead gave a real,
-// bit-identical-result speedup (~1.3x end-to-end on real data, on top of
-// the ~1.6x already gained from caching the kernel FFT in pure Python --
-// see make_cached_blob_conv), so that's what this file implements.
+// This is not a build of the upstream `seudo` package's native solver (its
+// _native/vendor/ C++, wrapping Fista::Seudo). That solver was benchmarked
+// first and was slower here at every window size and every l_mode/stop_mode
+// setting. It computes the blob term in real space by placing the kernel at
+// each active pixel, which costs O(active_pixels * kernel_area) per gradient
+// evaluation and scales worse than FFT convolution as the window grows. This
+// port gives bit-identical results and was about 1.3x faster end to end on
+// real data, on top of the ~1.6x from caching the kernel FFT in pure Python
+// (see make_cached_blob_conv).
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <cmath>
@@ -28,15 +24,12 @@
 
 namespace py = pybind11;
 
-// Smallest integer >= n whose only prime factors are 2, 3, and 5 -- same
-// convention as scipy.fft.next_fast_len's default (real=False), which the
-// Python-side make_cached_blob_conv already uses. A window size's true
-// linear-convolution length (e.g. 53+17-1=69=3*23) can have a large prime
-// factor that forces FFTW into a much slower general-purpose algorithm for
-// that dimension, for BOTH planning and execution -- confirmed by direct
-// benchmark on real data (see CachedBlobConv's own constructor comment).
-// Padding up to a 5-smooth length avoids this regardless of how the true
-// window/kernel sizes happen to factor.
+// Smallest integer >= n whose only prime factors are 2, 3 and 5, the same
+// rule as scipy.fft.next_fast_len's default (real=False) used by
+// make_cached_blob_conv. A linear-convolution length such as
+// 53+17-1 = 69 = 3*23 has a large prime factor, which makes FFTW use a much
+// slower general algorithm for both planning and execution (measured on
+// real data). Padding up to a length with only those factors avoids this.
 static int next_fast_len(int n)
 {
     if (n <= 1) return 1;
@@ -49,15 +42,14 @@ static int next_fast_len(int n)
     }
 }
 
-// A cached-kernel-FFTW "same"-mode 2D convolution, numerically mirroring
-// orbit.seudo.estimate.make_cached_blob_conv's own Python implementation
-// exactly (same full_shape/crop convention; verified against it to
-// within float64 rounding by tests/test_seudo_native.py). One instance is
-// built per (n_y, n_x) cell window and reused across every subsequent
-// frame/FISTA-iteration solve against that window (and, at the Python
-// integration layer, shared across every OTHER cell with the same window
-// size too -- see StreamingState's own size-keyed cache), so the
-// FFTW planner's own construction cost is paid as rarely as possible.
+// "Same"-mode 2D convolution with a cached kernel FFT. It uses the same
+// full-shape and crop convention as orbit.seudo.estimate.make_cached_blob_conv
+// and matches it to float64 rounding (tests/test_seudo_native.py). One
+// instance is built per (n_y, n_x) cell window and reused for every frame
+// and FISTA iteration against that window. The Python side also shares it
+// across cells with the same window size (the native_blob_conv_cache
+// argument of estimate._setup_cell_window), so FFTW plans are built as
+// rarely as possible.
 class CachedBlobConv {
 public:
     CachedBlobConv(const double *kernel, int kh, int kw, int ah, int aw)
@@ -65,13 +57,11 @@ public:
     {
         int full_h = ah + kh - 1;
         int full_w = aw + kw - 1;
-        // fh_/fw_ (the actual FFT transform size) is the true linear-
-        // convolution size (full_h/full_w) padded UP to the next 5-smooth
-        // length -- matches make_cached_blob_conv's own scipy.fft.
-        // next_fast_len use exactly. full_h/full_w themselves (NOT fh_/fw_)
-        // are what start_y_/start_x_ get computed from, since the padding
-        // only ever adds trailing rows/columns beyond the true convolution
-        // result -- crop centering must stay relative to the true size.
+        // fh_/fw_ (the FFT size) is the linear-convolution size full_h/full_w
+        // padded up by next_fast_len, as in make_cached_blob_conv. The crop
+        // offsets start_y_/start_x_ come from full_h/full_w, not fh_/fw_,
+        // because the padding only adds trailing rows and columns after the
+        // true convolution result.
         fh_ = next_fast_len(full_h);
         fw_ = next_fast_len(full_w);
         fw_c_ = fw_ / 2 + 1;  // r2c output width
@@ -84,28 +74,13 @@ public:
         kernel_fft_ = (fftw_complex *)fftw_malloc(sizeof(fftw_complex) * fh_ * fw_c_);
         out_real_ = (double *)fftw_malloc(sizeof(double) * fh_ * fw_);
 
-        // FFTW_ESTIMATE, not FFTW_MEASURE. History: tried ESTIMATE first,
-        // then switched to MEASURE (its own per-execute speed measured
-        // faster on real data -- but BEFORE the 5-smooth-length padding
-        // above existed, a stale comparison, since bad prime-factor
-        // lengths were the actual culprit, not ESTIMATE itself). Once
-        // padding was added, MEASURE's own construction cost turned out
-        // wildly bimodal in the real streaming context -- instrumented
-        // per-call timing found a ~0.1-0.2ms median but occasional
-        // 50-235ms outliers (mean 19ms/call), while isolated, out-of-
-        // context timing of the exact same real window sizes showed
-        // ~0.1ms consistently. MEASURE literally runs and TIMES candidate
-        // algorithm variants to pick the fastest, so its planning cost is
-        // itself vulnerable to scheduling noise (a context switch landing
-        // mid-measurement); ESTIMATE picks a plan heuristically with no
-        // timed trials at all, so it can't have this failure mode.
-        // Re-measured ESTIMATE vs MEASURE per-execute speed with padding
-        // in place, back-to-back on the same real data to rule out
-        // machine-load noise: statistically indistinguishable (both
-        // ~24s on a real 3000-frame run). ESTIMATE strictly dominates --
-        // same execute speed, no outlier-prone construction cost, and a
-        // real ~57x reduction in aggregate construction time (5321ms ->
-        // 92.5ms on that same run).
+        // FFTW_ESTIMATE, not FFTW_MEASURE. With the padded lengths above, the
+        // two run equally fast (both ~24 s on a real 3000-frame run).
+        // MEASURE picks a plan by timing candidate algorithms, so its
+        // planning time depends on scheduling noise: in a streaming run it
+        // had a ~0.1-0.2 ms median but 50-235 ms outliers. ESTIMATE picks a
+        // plan without timing anything, and cut total planning time on that
+        // run from 5321 ms to 92.5 ms.
         plan_fwd_ = fftw_plan_dft_r2c_2d(fh_, fw_, buf_real_, buf_cplx_, FFTW_ESTIMATE);
         plan_inv_ = fftw_plan_dft_c2r_2d(fh_, fw_, buf_cplx_, out_real_, FFTW_ESTIMATE);
 
@@ -146,8 +121,8 @@ public:
             buf_cplx_[i][1] = im;
         }
         fftw_execute(plan_inv_);
-        // FFTW's c2r transform is unnormalized -- divide by fh_*fw_,
-        // matching numpy/scipy's own normalized convention.
+        // FFTW's inverse (c2r) transform is not divided by the number of
+        // points. Divide by fh_*fw_ to match numpy/scipy.
         double norm = 1.0 / ((double)fh_ * fw_);
         for (int y = 0; y < ah_; y++) {
             const double *src_row = out_real_ + (size_t)(y + start_y_) * fw_ + start_x_;
@@ -156,11 +131,9 @@ public:
         }
     }
 
-    // Python-facing wrapper around convolve_same -- lets callers reuse this
-    // same cached-kernel convolution outside of fista_native() itself (e.g.
-    // estimate.py's _solve_one_frame_cell uses it for the bob_cost
-    // comparison's blob_contrib term, avoiding a separate Python-side
-    // fftconvolve/make_cached_blob_conv call for that one extra convolution).
+    // Python-facing wrapper around convolve_same, so callers can reuse this
+    // convolution outside fista_native(). estimate.py's _solve_one_frame_cell
+    // uses it for the blob term of bob_cost, so no Python convolution runs.
     py::array_t<double> convolve(py::array_t<double, py::array::c_style | py::array::forcecast> a_in) const
     {
         auto a_buf = a_in.request();
@@ -180,9 +153,9 @@ public:
 
 private:
     int kh_, kw_, fh_, fw_, fw_c_, start_y_, start_x_;
-    // FFTW buffers are mutated as scratch space by every convolve_same()
-    // call -- mutable so the method can stay logically const (the object's
-    // own kernel/plan state never changes after construction).
+    // Scratch buffers that every convolve_same() call overwrites. They are
+    // mutable so the method can be const: the kernel and plans never change
+    // after construction.
     mutable double *buf_real_;
     mutable fftw_complex *buf_cplx_;
     fftw_complex *kernel_fft_;
@@ -191,9 +164,9 @@ private:
 };
 
 // A(z) = rois @ z_cells + blob_conv(z_blob); At(v) = [rois.T @ v ; blob_conv(v)].
-// The blob kernel is symmetric (a Gaussian), so the blob term's forward and
-// adjoint operators are identical -- the same simplification orbit-gui's
-// own Python A/At already relies on (estimate.py's _setup_cell_window).
+// The blob kernel is a symmetric Gaussian, so the blob term's forward and
+// adjoint operators are the same convolution, as in the Python A/At
+// (estimate.py's _setup_cell_window).
 static void apply_A(const std::vector<double> &z, const std::vector<double> &rois, int n_pix,
                      int n_cells, const CachedBlobConv &conv, std::vector<double> &out)
 {
@@ -221,18 +194,11 @@ static void apply_At(const std::vector<double> &v, const std::vector<double> &ro
 }
 
 // Direct port of fista_nonneg_weighted_l1 (solver.py): minimize_{x>=0}
-// 0.5*||Ax-b||^2 + lam.x via backtracking FISTA. Same algorithm, same
-// stopping criterion, same default l0. Returns (weights, n_iter, L) --
-// L (the final backtracking step-size/Lipschitz estimate) is worth
-// capturing and passing back in as the NEXT call's l0 whenever the
-// operator A doesn't change between calls (e.g. the same known cell's
-// window, frame to frame): L only ever grows within a single solve, and
-// the true Lipschitz constant of a fixed quadratic operator is the same
-// every time, so restarting from l0=1.0 every frame forces the
-// backtracking search to rediscover the SAME L from scratch every single
-// frame. Confirmed on real data: this rediscovery was over half of all
-// forward-operator evaluations in the streaming (short, ~2.4-iteration)
-// regime -- see StreamingState's own per-cell L cache.
+// 0.5*||Ax-b||^2 + lam.x by backtracking FISTA, starting from x = 0. Same
+// algorithm, stopping criterion and default l0. Returns (weights, n_iter, L),
+// where L is the final Lipschitz estimate. When A does not change between
+// calls (e.g. one known cell's window, frame to frame), pass L back in as
+// the next l0; see solver.py for the reason and the measured savings.
 static py::tuple fista_native(
     CachedBlobConv &conv,
     py::array_t<double, py::array::c_style | py::array::forcecast> rois_in,

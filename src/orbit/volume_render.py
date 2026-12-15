@@ -1,17 +1,18 @@
-"""CPU volume rendering for a (Z, Y, X) intensity volume -- no OpenGL, so
-it works headless and over X-forwarding. The Data Projections tab uses
-this to show a volumetric movie's time projection as a drag-rotatable 3D
-view (see orbitapp.widgets.volume_view).
+"""CPU volume rendering for a (Z, Y, X) intensity volume. It does not use
+OpenGL, so it works headless and over X forwarding. The Data Projections
+tab uses it to show a volumetric movie's time projection as a 3D view the
+user can rotate by dragging (see orbitapp.widgets.volume_view).
 
 Two modes, both after rotating the volume into view:
 
 - ``"mip"``: maximum-intensity projection along the view ray.
-- ``"composite"``: emission-absorption compositing -- each voxel's
-  opacity rises with its intensity (``intensity**gamma * density``), so
-  near-zero voxels are transparent and bright structure is opaque.
+- ``"composite"``: emission-absorption compositing. Each voxel's opacity
+  rises with its intensity (``intensity**gamma * density``, clipped to
+  [0, 1]), so near-zero voxels are transparent and bright structure is
+  opaque.
 
-``render_volume`` returns a scalar (n, n) float image in [0, 1]; the
-caller applies a colormap (the core stays matplotlib-free -- that's an
+``render_volume`` returns a single-channel (n, n) float image in [0, 1].
+The caller applies a colormap, so orbit does not need matplotlib (an
 optional dependency).
 """
 
@@ -22,10 +23,11 @@ from scipy.ndimage import affine_transform
 
 
 def downsample_volume(vol: np.ndarray, target_max_axis: int = 200) -> np.ndarray:
-    """Mean-pool ``vol`` by an integer factor per axis so its longest
-    axis is about ``target_max_axis`` -- rendering cost scales with the
-    cube of the working size, so a multi-hundred-voxel axis has to come
-    down first. Returns float32; a no-op copy when already small."""
+    """Mean-pools ``vol`` by an integer factor per axis so each axis is
+    about ``target_max_axis`` voxels or fewer. Rendering cost grows with
+    the cube of the working size, so axes of several hundred voxels must
+    be reduced first. Returns float32. When every factor is 1 the volume
+    is only converted to float32, without pooling."""
     factors = [max(1, round(n / target_max_axis)) for n in vol.shape]
     if all(f == 1 for f in factors):
         return np.asarray(vol, dtype=np.float32)
@@ -36,9 +38,10 @@ def downsample_volume(vol: np.ndarray, target_max_axis: int = 200) -> np.ndarray
 
 
 def normalize_volume(vol: np.ndarray, high_percentile: float = 99.5) -> np.ndarray:
-    """Scale ``vol`` to [0, 1] by its ``high_percentile`` value (clipping
-    the brightest tail), so the opacity transfer function has a stable
-    input range regardless of the movie's native dtype/scaling."""
+    """Divides ``vol`` by its ``high_percentile`` value and clips to
+    [0, 1] (so the brightest tail saturates). The opacity function then
+    gets the same input range whatever the movie's dtype or intensity
+    range."""
     vol = np.ascontiguousarray(vol, dtype=np.float32)
     hi = float(np.percentile(vol, high_percentile))
     return np.clip(vol / max(hi, 1e-6), 0.0, 1.0)
@@ -62,15 +65,16 @@ def render_volume(
     order: int = 1,
     box_scale: float = 1.15,
 ) -> np.ndarray:
-    """``vol01``: (Z, Y, X) float in [0, 1]. Rotate it by (az, el) into a
-    cube and project along the (new) Z axis. Returns an (n, n) float
-    image in [0, 1].
+    """``vol01``: (Z, Y, X) float in [0, 1]. Rotates it by azimuth and
+    elevation (degrees) into an n x n x n cube and projects along the
+    cube's first axis. Returns an (n, n) float image scaled so its maximum
+    is 1.
 
-    ``box_scale`` sizes the cube relative to the longest volume axis;
-    >~1.7 fits every rotation with no corner clipping but costs more,
-    the default trades a little clipping at extreme angles for speed.
-    ``order=0`` (nearest) is the fast path for a drag preview; ``order=1``
-    (trilinear) for the settled render."""
+    ``box_scale`` sets the cube side relative to the longest volume axis.
+    Values above about 1.7 fit every rotation with no corner clipping but
+    cost more. The default accepts a little clipping at extreme angles for
+    speed. ``order=0`` (nearest neighbor) is the fast path for a drag
+    preview, and ``order=1`` (trilinear) is for the final render."""
     n = int(round(box_scale * max(vol01.shape)))
     center_in = 0.5 * (np.asarray(vol01.shape) - 1.0)
     center_out = 0.5 * (n - 1.0)
@@ -83,7 +87,7 @@ def render_volume(
 
     if mode == "mip":
         proj = resampled.max(axis=0)
-    else:  # emission-absorption, vectorised front-to-back over Z
+    else:  # emission-absorption, vectorized front to back over the first axis
         alpha = np.clip(resampled**gamma * density, 0.0, 1.0)
         transmittance = np.empty_like(alpha)
         transmittance[0] = 1.0

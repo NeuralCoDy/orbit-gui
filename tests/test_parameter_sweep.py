@@ -3,15 +3,13 @@ import pytest
 
 from orbit.parameter_sweep import sweep_method
 
-# A fake run_candidate whose "goodness" is monotonic in how close each
-# param is to its own target -- mmd_score and mcm_gain (see
-# orbit.motion_selection.candidate_score_components) both come out equal
-# to goodness directly, and sv_before/sv_after are held constant across
-# every candidate (equal participation ratios -> a constant svd_tightness_ratio
-# of 1.0, which ties and so drops out of the ranking via min-max
-# normalization) -- so ranking order is unambiguous and independent of
-# rank_candidates' internal weighting, regardless of which keys a test
-# varies.
+# A fake run_candidate whose "goodness" is minus the summed absolute distance
+# of each param from its target. mmd_score and mcm_gain (see
+# orbit.motion_selection.candidate_score_components) both equal goodness.
+# sv_before/sv_after are the same for every candidate, so svd_tightness_ratio
+# is a constant 1.0, which ties and drops out of the ranking under min-max
+# scaling. The ranking order is therefore unambiguous and independent of
+# rank_candidates' weights, whichever keys a test varies.
 _TARGETS = {"a": 2, "b": 20, "c": 5}
 
 
@@ -59,9 +57,9 @@ def test_coordinate_stage_is_seeded_from_the_grid_winner_and_finds_the_global_op
 
 
 def test_coordinate_stage_holds_earlier_coordinate_params_at_their_own_best_while_sweeping_the_next():
-    # Two coordinate params in sequence -- "c" must be optimized first and
-    # held there while "d" (added on top of _TARGETS via fixed_params) is
-    # swept, not reset back to its baseline.
+    # Two coordinate params in sequence. "c" must be optimized first and held
+    # at its best value while "d" is swept, not reset to its baseline. "d"
+    # is not in _TARGETS; run_candidate below adds its own penalty for it.
     calls = []
 
     def run_candidate(params: dict) -> dict:
@@ -77,8 +75,8 @@ def test_coordinate_stage_holds_earlier_coordinate_params_at_their_own_best_whil
         run_candidate=run_candidate,
     )
     assert ranked[0]["params"] == {"a": 2, "b": 20, "c": 5, "d": 7}
-    # The "d" round (d != its own baseline of 3) must have been run with
-    # c already at its optimized value (5), not reset to its baseline (1).
+    # The "d" round (d != its baseline of 3) must run with c at its optimized
+    # value (5), not reset to its baseline (1).
     d_round = [c for c in calls if c.get("d") == 7]
     assert d_round and all(c["c"] == 5 for c in d_round)
 

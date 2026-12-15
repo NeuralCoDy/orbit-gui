@@ -1,11 +1,8 @@
-"""Reusable Apply/Commit button pair for any stage that transforms the
-movie (motion correction, denoising, normalization, ...).
-Running a stage ("Apply") never touches the shared active dataset by
-itself -- it only produces a candidate result for that tab to preview.
-The change only becomes part of the pipeline once the user explicitly
-clicks "Commit", horizontally aligned next to Apply. This makes every
-mutation of the working data an explicit, visible user action rather
-than an automatic side effect of clicking Apply.
+"""Reusable Apply/Commit button pair for any stage that transforms the movie (motion
+correction, denoising, normalization, ...). Apply never changes the shared active dataset.
+It only produces a candidate result for that tab to preview. The change becomes part of
+the pipeline only when the user clicks Commit, which sits next to Apply. Every change to
+the working data is therefore an explicit user action.
 """
 
 from __future__ import annotations

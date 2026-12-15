@@ -19,7 +19,7 @@ def test_describe_source_folder_of_tiffs(tmp_path):
 
     n_files, size_mb = describe_source(tmp_path)
 
-    assert n_files == 2  # c.txt isn't a TIFF
+    assert n_files == 2  # c.txt is not a TIFF
     assert size_mb == 2 * 1024 / 1024**2
 
 

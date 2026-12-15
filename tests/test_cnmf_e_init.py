@@ -5,10 +5,10 @@ from orbit.cnmf_e_init import cnmf_e_init, cnmf_e_seed_candidates, noise_std_pro
 
 
 def _calcium_trace(n_frames: int, rng: np.random.Generator, rate: float = 0.03, decay: float = 0.9, amp: float = 4.0):
-    # A smooth exponential-decay transient, not per-frame i.i.d. noise --
-    # PNR/noise-std estimation assumes signal power is concentrated at
-    # LOW frequencies (see estimate_noise_std), so a "cell" trace needs
-    # actual temporal structure to read as different from noise.
+    # A smooth exponential-decay transient, not independent per-frame noise. The
+    # peak-to-noise ratio (PNR) and noise estimates assume signal power is concentrated at
+    # low frequencies (see estimate_noise_std), so a "cell" trace needs temporal structure
+    # to be distinguishable from noise.
     spikes = (rng.random(n_frames) < rate).astype(float) * rng.uniform(1, 2, n_frames)
     trace = np.zeros(n_frames)
     for t in range(1, n_frames):
@@ -35,9 +35,9 @@ def test_noise_std_projection_matches_per_trace_estimate_noise_std():
 
 
 def test_noise_std_projection_is_independent_of_pixel_row_block_size(monkeypatch):
-    # Each pixel's PSD is independent of every other pixel's (see
-    # noise_std_projection's docstring), so the result must not depend
-    # on how rows are split into blocks.
+    # Each pixel's power spectral density (PSD) is computed independently of every other
+    # pixel's (see noise_std_projection's docstring), so the result must not depend on how
+    # rows are split into blocks.
     from orbit import cnmf_e_init as _cnmf_e_init
 
     movie = _synthetic_1p_movie(height=12, width=12, n_frames=200, seed=4)
@@ -60,9 +60,8 @@ def test_peak_to_noise_ratio_projection_higher_at_active_pixel_than_background()
 
 
 def test_peak_to_noise_ratio_projection_matches_plain_numpy_median_across_a_chunk_boundary():
-    # height=340 spans multiple chunked_median blocks (150-pixel cap) --
-    # confirms the chunked per-pixel median used for the PNR's baseline
-    # still matches a plain, unchunked np.median.
+    # height=340 spans several chunked_median blocks (150-pixel cap). Confirms that the
+    # chunked per-pixel median used as the PNR baseline matches a plain np.median.
     movie = _synthetic_1p_movie(height=340, width=3, n_frames=40)
 
     pnr = peak_to_noise_ratio_projection(movie)

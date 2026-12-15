@@ -72,7 +72,7 @@ def test_rank_candidates_orders_best_first():
     assert ranked[0]["rank"] == 1
     assert ranked[1]["rank"] == 2
     assert ranked[0]["score"] > ranked[1]["score"]
-    # the better candidate's mmd is the distinctive one -- confirm it's first
+    # only the better candidate has mmd == -2.0, so this confirms it is first
     assert ranked[0]["mmd"] == -2.0
 
 

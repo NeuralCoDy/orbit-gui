@@ -64,10 +64,9 @@ def test_render_volume_order0_and_order1_agree_roughly():
 
 
 def test_composite_gamma_controls_transparency_of_dim_voxels():
-    # A dim shell around a bright core. Higher gamma pushes the dim
-    # shell further toward transparent, so less of the pre-normalization
-    # signal comes from it -- the rendered image concentrates more on
-    # the bright core (higher peak-to-total ratio).
+    # A dim shell around a bright core. Higher gamma makes the dim shell
+    # more transparent, so less of the rendered image comes from it and
+    # fewer pixels exceed 0.5.
     v = np.full((40, 40, 40), 0.15, np.float32)
     v[15:25, 15:25, 15:25] = 1.0
     low_g = render_volume(v, az_deg=15, el_deg=15, mode="composite", gamma=0.5)

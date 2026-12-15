@@ -40,9 +40,9 @@ def test_real_seudo_source_extraction_recovers_a_synthetic_blob():
 
     trace = result.traces[0]
     assert trace.shape == (movie.shape[-1],)
-    # the trace is the masked-mean of the RAW movie (same convention as
-    # every other extraction method) -- should read near-zero before onset
-    # and clearly elevated after
+    # the trace is the masked mean of the RAW movie (same convention as
+    # every other extraction method). It should be near zero before onset
+    # and clearly higher after.
     assert trace[:10].mean() < trace[20:].mean()
 
 
@@ -58,9 +58,9 @@ def test_real_seudo_source_extraction_progress_callback_reports_every_frame():
 
 
 def test_real_seudo_source_extraction_works_unmodified_against_a_memmap_movie(tmp_path):
-    # The method's own key differentiator vs. every other Source Extraction
-    # method here: no preview cap, no patch-based mode needed -- it reads
-    # and fits one frame at a time regardless of the backing storage.
+    # Unlike every other Source Extraction method here, Real-SEUDO needs no
+    # preview cap and no patch-based mode. It reads and fits one frame at a
+    # time whatever the backing storage.
     movie = _single_blob_movie(n_frames=40)
     path = tmp_path / "movie.npy"
     np.save(path, movie)

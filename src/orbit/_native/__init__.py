@@ -1,5 +1,5 @@
-"""Optional native (C++) accelerators. Functions in orbit fall back to
-pure Python/numpy if the extension hasn't been built -- run
+"""Optional native (C++) accelerators. Functions in orbit fall back to pure
+Python/numpy if the extension has not been built. To build it, run
 build_native.sh (requires a C++ compiler and `pip install pybind11`).
 """
 

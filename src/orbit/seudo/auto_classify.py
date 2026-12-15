@@ -1,18 +1,17 @@
 """Automatic true/false transient classification, ported from the `seudo`
 package's auto_classify.py (itself a port of SEUDO's
-autoClassifyTransients.m). Supports all three criteria the GUI exposes:
+autoClassifyTransients.m). Supports the three criteria the GUI offers:
 
-- 'corr': plain correlation between a transient's (unblurred) spatial
-  shape and this cell's profile, thresholded directly.
-- 'res_ratio': fits [this cell's profile, every other cell's profile] to
-  the transient's (blurred) shape; how much residual is added by leaving
-  this cell's profile OUT of the fit vs. including it. High means the
-  shape isn't well explained by this cell (likely contamination) --
-  *low* resRatio is the "true" direction, unlike corr.
-- 'seudo_residual': fraction of this cell's own least-squares coefficient
-  that SEUDO's sparse fit diverts into the unmodeled "blob" basis
-  instead. *High* is the "true" direction here (per upstream's explicit
-  convention) -- unlike resRatio.
+- 'corr': Pearson correlation between a transient's unblurred spatial
+  shape and this cell's profile. At or above corr_thresh is true.
+- 'res_ratio': least-squares fit of [this cell's profile, every other
+  cell's profile] to the transient's blurred shape. The ratio is the
+  squared residual of the full fit divided by the squared residual when
+  this cell's term is dropped from that same fit. A high ratio means this
+  cell's profile explains little of the shape (likely contamination), so
+  at or below res_ratio_thresh is true.
+- 'seudo_residual': the fraction from seudo_residual.py. At or above
+  seudo_residual_thresh is true, following upstream's convention.
 """
 
 from __future__ import annotations
@@ -56,8 +55,13 @@ def auto_classify_transients(
     seudo_kwargs: dict | None = None,
     progress_callback=None,
 ) -> list[dict]:
-    """progress_callback, if given, is called as progress_callback(done,
-    total, cell_id) after each cell finishes."""
+    """Classify each transient of which_cells (default: all) as VAL_TRUE or
+    VAL_FALSE by `criterion` (see the module docstring). Computes
+    transient_info first if the struct has none. With save_results, writes
+    the classification and metrics into transient_info, and raises if any
+    cell is already classified unless overwrite is True. Returns one metrics
+    dict per cell. progress_callback, if given, is called as
+    progress_callback(done, total, cell_id) after each cell finishes."""
     if criterion not in ("corr", "res_ratio", "seudo_residual"):
         raise ValueError(f"criterion must be 'corr', 'res_ratio', or 'seudo_residual', got {criterion!r}")
     tc_struct = se._resolve_tc_struct(which_struct)

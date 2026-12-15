@@ -43,8 +43,8 @@ def test_compute_neuropil_traces_excludes_pixels_claimed_by_other_rois():
     height, width, n_frames = 30, 30, 10
     movie = np.zeros((height, width, n_frames))
     movie[:, :, :] = 1.0  # background trace value everywhere
-    # neighbor ROI right next to roi_a -- squarely inside roi_a's ring --
-    # gets a very different trace value so the exclusion is easy to detect.
+    # A neighbor ROI right next to roi_a (inside roi_a's ring) gets a very
+    # different trace value, so the exclusion is easy to detect.
     movie[16, 16, :] = 100.0
 
     mask_a = np.zeros((height, width), dtype=bool)
@@ -56,9 +56,9 @@ def test_compute_neuropil_traces_excludes_pixels_claimed_by_other_rois():
     roi_b = _StubROI(mask_b, trace=np.full(n_frames, 100.0))
     compute_neuropil_traces(movie, [roi_a, roi_b], inner_radius=0, outer_radius=2)
 
-    # roi_a's ring would otherwise include (16,16), which is roi_b's own
-    # pixel -- excluded, so roi_a's neuropil trace stays at the background
-    # value rather than being pulled toward 100.
+    # roi_a's ring would otherwise include (16,16), roi_b's pixel. It is
+    # excluded, so roi_a's neuropil trace stays at the background value
+    # instead of being pulled toward 100.
     assert roi_a.neuropil_trace is not None
     assert np.allclose(roi_a.neuropil_trace, 1.0)
 
@@ -68,12 +68,11 @@ def test_compute_neuropil_traces_is_a_noop_for_empty_list():
 
 
 def test_compute_neuropil_traces_matches_a_frame_capped_roi_traces_own_length():
-    # Regression test: an ROI from a frame-capped run (memmap preview, or
-    # the "Run <N>-frame test" button) has a SHORTER trace than the full
-    # movie -- neuropil_trace must match that same (shorter) length, not
-    # silently take on the full movie's frame count, or anything comparing
-    # the two (e.g. ROIReviewPanel's trace - neuropil_trace diff plot)
-    # breaks with a shape mismatch.
+    # Regression test: an ROI from a frame-capped run (memmap preview, or the
+    # "Run <N>-frame test" button) has a SHORTER trace than the full movie.
+    # neuropil_trace must have that same shorter length, not the full movie's
+    # frame count. Otherwise anything comparing the two (e.g. ROIReviewPanel's
+    # trace - neuropil_trace plot) fails with a shape mismatch.
     height, width, n_frames = 30, 30, 10
     n_capped = 4
     movie = np.zeros((height, width, n_frames))

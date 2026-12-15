@@ -1,14 +1,13 @@
-"""Reusable "this is running" indicator: a status message plus a
-progress bar, both hidden when idle. None of orbit's algorithms report
-a real fractional progress, so this fakes one from elapsed time -- the
-bar eases toward (but never quite reaches) a ceiling while running,
-snapping to full and hiding once the operation actually finishes. A
-smoothly filling bar reads as "working" far better than a bouncing
-indeterminate one for anything that runs tens of seconds.
+"""Reusable "this is running" indicator: a status message plus a progress bar that is
+hidden when idle. Most of orbit's algorithms do not report how far along they are, so by
+default the bar estimates progress from elapsed time. It approaches a ceiling exponentially
+while running, then jumps to full and hides when the operation finishes. A smoothly filling
+bar looks more like "working" than a bouncing indeterminate one for jobs that run tens of
+seconds. Callers that can count units of work call set_progress instead.
 
-Every tab kicking off a FunctionWorker for anything that can take more
-than a couple of seconds (loading, computing a projection, motion
-correction, ...) should show one of these rather than just freezing.
+Every tab that starts a FunctionWorker for anything that can take more than a couple of
+seconds (loading, computing a projection, motion correction, ...) should show one of these
+so the window does not look frozen.
 """
 
 from __future__ import annotations
@@ -53,17 +52,15 @@ class BusyBar(QWidget):
         self._timer.start(_TICK_MS)
 
     def set_message(self, message: str) -> None:
-        """Updates the status text only, leaving the progress bar's
-        visibility/animation running -- for a multi-phase operation that
-        should read as one continuous wait rather than restarting."""
+        """Updates only the status text and leaves the bar animation running, so a
+        multi-phase operation looks like one continuous wait instead of restarting."""
         self.label.setText(message)
         self._base_message = message
 
     def set_progress(self, done: int, total: int) -> None:
-        """Switches the bar from the fake elapsed-time animation to a
-        real fraction, for callers that can actually count units of
-        work (e.g. "N of M files loaded") -- stops the timer so it
-        can't keep overwriting a real value with a guessed one."""
+        """Switches the bar from the elapsed-time estimate to the true fraction done, for
+        callers that can count units of work (e.g. "N of M files loaded"). Stops the timer
+        so it cannot overwrite the true value with an estimate."""
         if total <= 0:
             return
         self._timer.stop()

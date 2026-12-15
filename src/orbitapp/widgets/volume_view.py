@@ -1,14 +1,13 @@
-"""Drag-rotatable 3D view of a volumetric movie's time projection --
-CPU-rendered (orbit.volume_render), no OpenGL, so it works headless and
-over X-forwarding. Used by the Data Projections tab for volumetric data
-(the "Volume (3D)" entry).
+"""3D view of a volumetric movie's time-mean volume that rotates when dragged. Rendered on
+the CPU (orbit.volume_render) without OpenGL, so it works headless and over X forwarding.
+Used by the Load tab, the Data Projections tab ("Volume (3D)" entry) and StagePanel's
+volumetric mode.
 
-Click-drag rotates (horizontal = azimuth, vertical = elevation). A
-heavily downsampled copy renders during the drag for immediate
-feedback; the full-resolution render (~0.5-1s) runs when the drag
-settles or a transfer-function control changes. Rendering is
-synchronous -- the full render is short enough that a worker thread's
-lifetime hassle isn't worth it here.
+Click and drag to rotate (horizontal motion sets azimuth, vertical sets elevation). During
+the drag a heavily downsampled copy is rendered for immediate feedback. The full render
+(about 0.5-1 s) runs when the mouse is released or a rendering control (mode, gamma,
+density) changes. Rendering runs on the GUI thread, because the full render is short
+enough that managing a worker thread is not worth it.
 """
 
 from __future__ import annotations
@@ -50,7 +49,7 @@ class VolumeView(QWidget):
         self._placeholder = placeholder
         self._full: np.ndarray | None = None
         self._preview: np.ndarray | None = None
-        self._pending_movie: np.ndarray | None = None  # set but not yet prepped (widget not visible)
+        self._pending_movie: np.ndarray | None = None  # set while hidden, prepared on next show
         self._az, self._el = _DEFAULT_AZ, _DEFAULT_EL
         self._drag_origin: tuple[int, int, float, float] | None = None
         self._last_scalar: np.ndarray | None = None
@@ -94,14 +93,13 @@ class VolumeView(QWidget):
     # -- public --------------------------------------------------------
 
     def set_volume(self, movie: np.ndarray) -> None:
-        """``movie``: a volumetric (T, L, W, D) array (mean-projected
-        over time here) or an already-3D (L, W, D) volume.
+        """``movie`` is a volumetric (T, L, W, D) array (averaged over time here) or a 3D
+        (L, W, D) volume.
 
-        The mean + downsample (a few seconds on a real movie) is
-        deferred until the widget is actually visible -- several stage
-        tabs each hold a VolumeView and all get set_volume on data load,
-        but only the one the user is looking at needs to prep. See
-        showEvent / _consume_pending."""
+        The time mean and downsampling (a few seconds on a real movie) wait until the widget
+        is visible. Several stage tabs each hold a VolumeView and all receive set_volume on
+        data load, but only the visible one needs to be prepared. See showEvent and
+        _consume_pending."""
         self._pending_movie = movie
         if self.isVisible():
             self._consume_pending()
@@ -111,10 +109,10 @@ class VolumeView(QWidget):
         if movie is None:
             return
         self.hint.setText("Preparing 3D view...")
-        # Downsample in the native (L, W, D) layout -- C-contiguous --
-        # *before* the moveaxis to (D, L, W); doing it after forces a
-        # strided read of the whole full-res volume (~17s on a
-        # 150x3200x530 movie vs a fraction of a second this way).
+        # Downsample in the native C-contiguous (L, W, D) layout before moving the depth axis
+        # to the front. Downsampling after the move reads the whole full-resolution volume
+        # with large strides (about 17 s on a 150x3200x530 movie, versus a fraction of a
+        # second this way).
         lwd = movie.mean(axis=0, dtype=np.float32) if movie.ndim == 4 else np.asarray(movie, dtype=np.float32)
         lwd = downsample_volume(lwd, _FULL_MAX_AXIS)
         self._full = normalize_volume(np.moveaxis(lwd, -1, 0))  # (D', L', W'): depth is the view axis

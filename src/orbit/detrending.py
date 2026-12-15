@@ -1,39 +1,33 @@
-"""Photobleaching/intensity-drift correction: divides the movie by a
-slowly-varying trend of its own field-of-view-average intensity, so a
-monotonic (or otherwise slow) drift in overall brightness doesn't get
-mistaken for real signal by later stages (Normalization, Source
-Extraction). Multiplicative (divide), matching how photobleaching
-actually behaves -- fluorophore depletion scales brightness down over
-time, it doesn't just shift it by a constant -- not an additive
-subtraction.
+"""Photobleaching and intensity-drift correction. Divides the movie by a
+slowly varying trend of its field-of-view (FOV) average intensity, so a
+slow drift in overall brightness is not mistaken for real signal by later
+stages (Normalization, Source Extraction). The correction divides instead
+of subtracting because photobleaching scales brightness down over time
+(fluorophores are used up) instead of shifting it by a constant.
 
-Two methods build that trend, both operating on the same (T,) FOV-average
-trace and producing a (T,) trend the rest of the pipeline (detrend_movie/
-detrend_movie_3d -- shared unmodified by both methods, and by
-DetrendingTab's own chunked-Commit path) treats identically:
+Two methods build the trend. Both take the same (T,) FOV-average trace,
+return a (T,) trend, and the movie is then divided by trend / mean(trend)
+in the same way:
 
-- running_percentile_trend: a *trailing* (causal) running percentile --
-  trend[t] only depends on frames up to and including t, never frames
-  after it, the same convention as a causal rolling-baseline filter
-  (e.g. Suite2p's rolling-percentile baseline). Nonparametric and local
-  -- tracks whatever shape the drift actually has, at the cost of
-  needing a window-size parameter and having no single "decay rate" to
-  report.
+- running_percentile_trend: a trailing (causal) running percentile.
+  trend[t] depends only on frames up to and including t, as in a causal
+  rolling-baseline filter (e.g. Suite2p's rolling-percentile baseline).
+  It is nonparametric and local, so it follows whatever shape the drift
+  has, but it needs a window size and gives no single decay rate.
 
-- exponential_trend: a single global exponential a*exp(-t/b) fit to the
-  WHOLE trace at once (not causal/windowed -- every frame's fit sees
-  every other frame), via fit_exponential_trend's robust asymmetric-
-  Huber optimization (see that function's own docstring). Parametric --
-  assumes photobleaching's own textbook shape rather than tracking
-  arbitrary drift, in exchange for two directly-interpretable numbers
-  (initial brightness a, decay time constant b) instead of a window
-  size, and no locality artifacts from a moving window.
+- exponential_trend: one exponential a*exp(-t/b) fit to the whole trace
+  at once (every frame's fit uses every other frame), by
+  fit_exponential_trend's robust asymmetric-Huber fit (see its
+  docstring). It assumes the standard photobleaching shape instead of
+  following arbitrary drift. In exchange it gives two interpretable
+  numbers (initial brightness a and decay time constant b) instead of a
+  window size, and no edge effects from a moving window.
 
-fov_average_trace/detrend_movie are the (H, W, T) 2D versions;
-fov_average_trace_3d/detrend_movie_3d are the (T, L, W, D) volumetric
-counterparts (mean over all three spatial axes per volume instead of
-the two per frame) -- both trend functions are dimension-agnostic (just
-a 1D trace in, 1D trend out), so they're shared unmodified.
+fov_average_trace, detrend_movie and detrend_movie_exponential are the
+(H, W, T) 2D versions. The *_3d functions are the (T, L, W, D) volumetric
+versions (averaging over three spatial axes per volume instead of two per
+frame). The trend functions take a 1D trace and return a 1D trend, so
+both versions share them.
 """
 
 from __future__ import annotations
@@ -46,21 +40,20 @@ from .cnmf_deconvolution import estimate_noise_std
 
 def fov_average_trace(movie: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray:
     """(T,) mean pixel intensity per frame across the field of view,
-    normalized to the FIRST frame's own mean (so the trace and trend
-    both start at 1.0 and read directly as "fraction of initial
-    brightness" -- comparable across movies of very different absolute
-    intensity scale). Purely a display/inspection convenience: rescaling
-    a trace by a positive constant changes neither running_percentile_trend's
-    trend shape nor detrend_movie's actual `scale = trend / trend.mean()`
-    correction (both percentile and mean commute with positive scalar
-    multiplication, so the constant cancels out of that ratio) --
-    confirmed via test_detrend_movie_correction_is_unaffected_by_the_
-    trace_s_own_normalization.
+    divided by the first frame's mean (unless that mean is 0). The trace
+    then starts at 1.0 and is in units of "fraction of initial
+    brightness", which is comparable across movies with very different
+    intensities. This is only for display: dividing the trace by a
+    positive constant changes neither running_percentile_trend's shape
+    nor detrend_movie's correction ``scale = trend / trend.mean()``, since
+    a percentile and a mean both scale with the trace and the constant
+    cancels in the ratio (see test_detrend_movie_correction_is_unaffected_
+    by_the_trace_s_own_normalization).
 
-    ``mask`` (H, W) bool, e.g. from a committed Mask stage -- restricts
-    the average to True pixels only, so blank background/empty FOV space
-    doesn't dilute a real intensity change happening only in the imaged
-    tissue. None (the default) averages every pixel, unmasked."""
+    ``mask`` (H, W) bool (e.g. from a committed Mask stage) restricts the
+    average to True pixels, so empty background does not dilute an
+    intensity change that happens only in the imaged tissue. None (the
+    default) averages every pixel."""
     movie = np.asarray(movie, dtype=np.float64)
     trace = movie.mean(axis=(0, 1)) if mask is None else movie[mask].mean(axis=0)
     baseline = trace[0]
@@ -68,10 +61,9 @@ def fov_average_trace(movie: np.ndarray, mask: np.ndarray | None = None) -> np.n
 
 
 def fov_average_trace_3d(movie: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray:
-    """(T,) mean voxel intensity per volume -- (T, L, W, D) counterpart of
-    fov_average_trace; ``mask`` is (L, W, D). See that function's
-    docstring for the first-volume normalization and mask semantics,
-    identical here."""
+    """(T,) mean voxel intensity per volume, the (T, L, W, D) version of
+    fov_average_trace. ``mask`` is (L, W, D). The division by the first
+    value and the mask work as in fov_average_trace."""
     movie = np.asarray(movie, dtype=np.float64)
     trace = movie.mean(axis=(1, 2, 3)) if mask is None else movie[:, mask].mean(axis=1)
     baseline = trace[0]
@@ -79,13 +71,12 @@ def fov_average_trace_3d(movie: np.ndarray, mask: np.ndarray | None = None) -> n
 
 
 def running_percentile_trend(trace: np.ndarray, percentile: float, window: int) -> np.ndarray:
-    """Trailing-window Xth-percentile trend of a 1D trace: trend[t] is
-    the ``percentile``-th percentile of trace[max(0, t-window+1) : t+1].
-    The interior (once a full window is available, t >= window-1) is
-    computed in one vectorized call via a sliding-window view rather
-    than a per-frame Python loop; only the short growing-window prefix
-    (t < window-1, at most window-1 frames) is looped, since that
-    region can't share the same fixed-size window shape."""
+    """Trailing-window percentile trend of a 1D trace: trend[t] is the
+    ``percentile``-th percentile of trace[max(0, t-window+1) : t+1].
+    Where a full window is available (t >= window-1) this is one
+    vectorized call on a sliding-window view. Only the first window-1
+    frames, where the window is still growing, are computed in a Python
+    loop, since their windows have different lengths."""
     trace = np.asarray(trace, dtype=np.float64)
     n = len(trace)
     window = int(np.clip(window, 1, max(n, 1)))
@@ -102,73 +93,58 @@ def running_percentile_trend(trace: np.ndarray, percentile: float, window: int) 
 
 
 def _asymmetric_huber(r: np.ndarray, delta_pos: float, delta_neg: float) -> np.ndarray:
-    """Elementwise asymmetric Huber loss of residual ``r`` -- standard
-    (symmetric) Huber generalized to its own independent transition
-    threshold on each side of zero: ``delta_pos`` where ``r > 0`` (the
-    observed trace sits ABOVE the fit -- e.g. a real calcium transient),
-    ``delta_neg`` where ``r < 0`` (the fit sits above the trace -- the
-    fitted baseline overshooting the true signal).
+    """Elementwise asymmetric Huber loss of residual ``r``. The standard
+    Huber loss is quadratic for small residuals and linear beyond a
+    threshold. Here each side of zero has its own threshold: ``delta_pos``
+    where ``r > 0`` (the trace is above the fit, e.g. a calcium transient)
+    and ``delta_neg`` where ``r < 0`` (the fit is above the trace).
 
-    Ordinary Huber has the well-known identity H'(r) = clip(r, -delta,
-    delta), i.e. its derivative is just the residual clipped to
-    [-delta, delta]; this generalizes cleanly to independent per-side
-    thresholds:
+    The ordinary Huber derivative is H'(r) = clip(r, -delta, delta), and
+    this extends directly to separate thresholds per side:
 
         clipped = clip(r, -delta_neg, delta_pos)
         J(r)  = 0.5*clipped**2 + clipped*(r - clipped)
         J'(r) = clipped
 
-    (the ``clipped*(r - clipped)`` term is exactly zero inside the
-    quadratic region, since clipped == r there, and reduces to the
-    standard linear-beyond-delta Huber term once r is clipped -- see
-    fit_exponential_trend's docstring for why this asymmetry, and
-    _asymmetric_huber_grad below for the matching derivative).
+    The ``clipped*(r - clipped)`` term is zero in the quadratic region
+    (where clipped == r) and is the usual linear Huber term beyond it (see
+    _asymmetric_huber_grad for the derivative).
 
-    A SMALL delta_pos keeps the positive side's quadratic region narrow,
-    so it transitions to a shallow-sloped linear regime quickly -- a
-    large positive deviation (transient) barely moves the objective,
-    i.e. is "allowed". A LARGE delta_neg keeps the negative side's
-    quadratic region wide, so even a moderately negative residual is
-    still penalized quadratically (steeply) -- "only small negative
-    deviations" stay cheap; anything more costs increasingly more,
-    pulling the fit down to track the trace's lower envelope rather than
-    its mean."""
+    A small delta_pos means a large positive residual (a transient) adds
+    loss only at the shallow slope delta_pos, so it barely pulls the fit
+    up. A large delta_neg means negative residuals are penalized
+    quadratically over a wider range, up to the steeper slope delta_neg.
+    So the fit is pulled down more strongly than up and follows the
+    trace's lower envelope instead of its mean (see fit_exponential_trend
+    for why)."""
     clipped = np.clip(r, -delta_neg, delta_pos)
     return 0.5 * clipped**2 + clipped * (r - clipped)
 
 
 def _asymmetric_huber_grad(r: np.ndarray, delta_pos: float, delta_neg: float) -> np.ndarray:
-    """d/dr of _asymmetric_huber -- see its own docstring for the
-    clip-based identity this is just clip(r, -delta_neg, delta_pos)."""
+    """d/dr of _asymmetric_huber, which is clip(r, -delta_neg, delta_pos)
+    (see that function's docstring)."""
     return np.clip(r, -delta_neg, delta_pos)
 
 
 def _initial_exponential_guess(trace: np.ndarray, t: np.ndarray, noise_std: float) -> tuple[float, float]:
-    """Ordinary-least-squares log-linear fit (log(trace) ~ log(a) - t/b)
-    as a starting point for fit_exponential_trend's own nonlinear,
-    robust optimization below -- fast and closed-form, even though it's
-    itself biased by any positive transients in ``trace`` (unlike the
-    final fit, which is robust to them by design). Good enough as JUST a
-    starting point: the actual asymmetric-Huber optimization corrects
-    for that bias.
+    """Ordinary least-squares fit of log(trace) ~ log(a) - t/b, used as
+    the starting point for fit_exponential_trend's robust nonlinear fit.
+    It is fast and closed-form. Positive transients bias it, but the
+    asymmetric-Huber fit that follows corrects for that.
 
-    Restricted to frames where ``trace`` is still clearly above the
-    noise floor (> 3 noise-stds) -- confirmed via a real failure: once a
-    fast decay (b much smaller than the recording length) has dropped
-    the trace down into the noise for most of the recording, an
-    unweighted OLS fit over the WHOLE trace lets that long, uninformative
-    near-zero/floor-clipped tail (with thousands of points, all carrying
-    the same degenerate "no more signal here" non-information) dominate
-    the fitted slope, corrupting the starting point badly enough that
-    the following optimization gets stuck there too (a real case: an
-    8000-frame trace with a true b=150 fit an initial b in the millions
-    without this restriction). Falls back to the whole trace if fewer
-    than 2 points clear the floor (e.g. an already near-fully-decayed or
-    very noisy trace has no informative segment left to restrict to).
-    Falls back to a flat-decay guess (the whole trace span as the time
-    constant) if the log-linear fit doesn't come out decaying at all
-    (e.g. a trace with no photobleaching, or dominated by upward
-    transients) -- b must stay positive regardless."""
+    Only frames where ``trace`` is above the noise floor (more than 3
+    noise standard deviations) are used. When a fast decay (b much
+    shorter than the recording) puts the trace in the noise for most of
+    the recording, a fit over the whole trace is dominated by that long
+    tail of near-zero, clipped values, which says nothing about the decay.
+    The starting point is then so far off that the later fit gets stuck
+    too: an 8000-frame trace with true b=150 gave a starting b in the
+    millions without this restriction. If fewer than 2 frames clear the
+    floor (e.g. a trace that is already almost fully decayed or very
+    noisy), the whole trace is used. If the fitted slope is not negative
+    (e.g. no photobleaching, or mostly upward transients), b falls back to
+    the length of the trace in frames, since b must stay positive."""
     floor = max(3.0 * noise_std, max(trace.max(), 1.0) * 1e-6)
     informative = trace > floor
     if informative.sum() < 2:
@@ -184,44 +160,40 @@ def _initial_exponential_guess(trace: np.ndarray, t: np.ndarray, noise_std: floa
 def fit_exponential_trend(
     trace: np.ndarray, delta_pos_sigma: float = 1.0, delta_neg_sigma: float = 3.0, max_iter: int = 200,
 ) -> tuple[float, float]:
-    """Fits ``a, b`` (both constrained positive) minimizing
-    ``sum_t J(trace[t] - a*exp(-t/b))``, ``J`` the asymmetric Huber loss
-    above -- a single global exponential decay robustly tracking the
-    trace's own lower envelope rather than its mean, so real activity
-    (positive-going transients riding on top of the photobleaching decay)
-    doesn't pull the fitted decay upward the way an ordinary (symmetric)
-    least-squares fit would.
+    """Fits ``a, b`` (both positive) that minimize
+    ``sum_t J(trace[t] - a*exp(-t/b))``, where ``J`` is the asymmetric
+    Huber loss above. The fitted exponential follows the trace's lower
+    envelope instead of its mean, so real activity (positive transients
+    on top of the photobleaching decay) does not pull the fit up as it
+    would in ordinary least squares.
 
-    ``delta_pos_sigma``/``delta_neg_sigma`` are the Huber transition
-    thresholds, each a multiple of the trace's own estimated noise std
-    (orbit.cnmf_deconvolution.estimate_noise_std, a Welch-PSD high-
-    frequency-band estimate already used for exactly this purpose
-    elsewhere in this codebase) rather than a raw intensity value --
-    keeps the defaults meaningful regardless of a movie's own absolute
-    brightness scale or normalization. The default asymmetry
-    (delta_neg_sigma=3 vs delta_pos_sigma=1) means residuals up to 1
-    noise-std above the fit are cheap AND residuals up to 3 noise-stds
-    below the fit are cheap, but beyond those thresholds the fit is
-    pulled toward the trace much more strongly from above (a transient
-    pushing the trace up) than from below (a dip pushing it down) --
-    see _asymmetric_huber's own docstring for the mechanics.
+    ``delta_pos_sigma`` and ``delta_neg_sigma`` are the Huber thresholds
+    as multiples of the trace's estimated noise standard deviation
+    (orbit.cnmf_deconvolution.estimate_noise_std, a high-frequency Welch
+    PSD estimate), instead of raw intensity values. This keeps the
+    defaults meaningful whatever the movie's brightness or normalization.
+    With the defaults (delta_pos_sigma=1, delta_neg_sigma=3), the loss is
+    quadratic for residuals from 3 noise standard deviations below the
+    fit to 1 above it. Beyond that, a point above the fit (e.g. a
+    transient) pulls the fit up with a force of at most 1 noise standard
+    deviation, while a point below the fit pulls it down with a force of
+    up to 3 (see _asymmetric_huber).
 
-    ``a`` and ``b`` are optimized in log-space (unconstrained ``log_a``,
-    ``log_b``) so the ``a > 0, b > 0`` constraints are enforced exactly,
-    with no bounded/constrained-optimizer machinery needed. Uses
-    scipy.optimize.minimize (L-BFGS-B) with an analytic gradient (the
-    Huber loss's own kink makes finite-difference gradients right at the
-    transition thresholds less reliable, and an analytic gradient is
-    cheap here regardless -- see _exponential_trend_objective_and_grad).
+    ``a`` and ``b`` are optimized as ``log_a`` and ``log_b``, which are
+    unconstrained, so ``a > 0`` and ``b > 0`` hold exactly without a
+    constrained optimizer. Uses scipy.optimize.minimize (L-BFGS-B) with an
+    analytic gradient (see _exponential_trend_objective_and_grad). The
+    loss's curvature changes abruptly at the thresholds, which makes
+    finite-difference gradients less reliable there, and the analytic
+    gradient is cheap.
 
-    Returns ``(a, b)``; ``b`` is in frame units (the number of frames
-    for the fit to decay by a factor of ``1/e``, i.e. its own scale is
-    always relative to the trace's own frame rate, not physical time)."""
+    Returns ``(a, b)``. ``b`` is in frames (the number of frames for the
+    fit to decay by a factor of 1/e), not physical time."""
     trace = np.asarray(trace, dtype=np.float64)
     n = len(trace)
     t = np.arange(n, dtype=np.float64)
 
-    noise_std = estimate_noise_std(trace) or (trace.std() or 1.0)  # a constant trace has zero noise std either way
+    noise_std = estimate_noise_std(trace) or (trace.std() or 1.0)  # fall back if an estimate is exactly 0
     delta_pos = delta_pos_sigma * noise_std
     delta_neg = delta_neg_sigma * noise_std
 
@@ -239,9 +211,10 @@ def fit_exponential_trend(
 def _exponential_trend_objective_and_grad(
     log_params: np.ndarray, t: np.ndarray, trace: np.ndarray, delta_pos: float, delta_neg: float,
 ) -> tuple[float, np.ndarray]:
-    """(loss, gradient) w.r.t. (log_a, log_b) for fit_exponential_trend's
-    own optimization -- computed together (scipy.optimize.minimize's own
-    ``jac=True`` convention) since both need the same model/residual."""
+    """(loss, gradient with respect to (log_a, log_b)) for
+    fit_exponential_trend. Both are returned together
+    (scipy.optimize.minimize's ``jac=True`` convention) because they use
+    the same model and residual."""
     log_a, log_b = log_params
     a, b = np.exp(log_a), np.exp(log_b)
     model = a * np.exp(-t / b)
@@ -262,9 +235,9 @@ def _exponential_trend_objective_and_grad(
 def exponential_trend(
     trace: np.ndarray, delta_pos_sigma: float = 1.0, delta_neg_sigma: float = 3.0, max_iter: int = 200,
 ) -> np.ndarray:
-    """fit_exponential_trend, evaluated as a (T,) trend array -- the
-    exponential-decay counterpart of running_percentile_trend, same
-    (T,) trace in/(T,) trend out convention."""
+    """fit_exponential_trend evaluated as a (T,) trend array. The
+    exponential counterpart of running_percentile_trend, with the same
+    (T,) trace input and (T,) trend output."""
     trace = np.asarray(trace, dtype=np.float64)
     a, b = fit_exponential_trend(trace, delta_pos_sigma, delta_neg_sigma, max_iter)
     t = np.arange(len(trace), dtype=np.float64)
@@ -274,13 +247,12 @@ def exponential_trend(
 def detrend_movie(
     movie: np.ndarray, percentile: float = 8.0, window: int = 200, mask: np.ndarray | None = None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Full pipeline: fov_average_trace -> running_percentile_trend ->
-    divide every pixel's trace by the trend, rescaled to the trend's own
-    mean so the movie's overall intensity scale is preserved (only the
-    slow drift is removed, not the average brightness level). Returns
-    (corrected movie, fov trace, trend) -- the trace/trend are what the
-    GUI plots. ``mask`` (H, W) bool restricts fov_average_trace to True
-    pixels only -- see that function's docstring."""
+    """Full pipeline: fov_average_trace, then running_percentile_trend,
+    then divide every pixel's trace by trend / mean(trend). Dividing by
+    the trend over its mean removes only the slow drift and keeps the
+    movie's average brightness. Returns (corrected movie, fov trace,
+    trend). The GUI plots the trace and trend. ``mask`` (H, W) bool
+    restricts fov_average_trace to True pixels (see its docstring)."""
     trace = fov_average_trace(movie, mask)
     trend = running_percentile_trend(trace, percentile, window)
     scale = trend / trend.mean()
@@ -291,8 +263,8 @@ def detrend_movie(
 def detrend_movie_3d(
     movie: np.ndarray, percentile: float = 8.0, window: int = 200, mask: np.ndarray | None = None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Volumetric (T, L, W, D) counterpart of detrend_movie -- ``mask``
-    is (L, W, D). See fov_average_trace_3d for the per-volume average."""
+    """Volumetric (T, L, W, D) version of detrend_movie. ``mask`` is
+    (L, W, D). See fov_average_trace_3d for the per-volume average."""
     trace = fov_average_trace_3d(movie, mask)
     trend = running_percentile_trend(trace, percentile, window)
     scale = trend / trend.mean()
@@ -304,17 +276,14 @@ def detrend_movie_exponential(
     movie: np.ndarray, delta_pos_sigma: float = 1.0, delta_neg_sigma: float = 3.0, max_iter: int = 200,
     mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float]:
-    """Full pipeline, exponential-decay counterpart of detrend_movie:
-    fov_average_trace -> fit_exponential_trend -> divide every pixel's
-    trace by the trend, rescaled to the trend's own mean (same
-    scale-preserving correction as detrend_movie -- see its own
-    docstring). Returns (corrected movie, fov trace, trend, a, b) -- the
-    two extra values (the fitted initial brightness and decay time
-    constant) aren't needed to apply the correction, only to report
-    them (e.g. a GUI label showing the fitted decay rate); every other
-    return value matches detrend_movie's own convention. ``mask`` (H, W)
-    bool restricts fov_average_trace to True pixels only -- see that
-    function's docstring."""
+    """Exponential version of detrend_movie: fov_average_trace, then
+    fit_exponential_trend, then divide every pixel's trace by
+    trend / mean(trend) (the same correction as detrend_movie). Returns
+    (corrected movie, fov trace, trend, a, b). The fitted initial
+    brightness a and decay time constant b (in frames) are returned only
+    for reporting (e.g. a GUI label with the decay rate). ``mask`` (H, W)
+    bool restricts fov_average_trace to True pixels (see its
+    docstring)."""
     trace = fov_average_trace(movie, mask)
     a, b = fit_exponential_trend(trace, delta_pos_sigma, delta_neg_sigma, max_iter)
     t = np.arange(len(trace), dtype=np.float64)
@@ -328,7 +297,7 @@ def detrend_movie_3d_exponential(
     movie: np.ndarray, delta_pos_sigma: float = 1.0, delta_neg_sigma: float = 3.0, max_iter: int = 200,
     mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float]:
-    """Volumetric (T, L, W, D) counterpart of detrend_movie_exponential --
+    """Volumetric (T, L, W, D) version of detrend_movie_exponential.
     ``mask`` is (L, W, D). See fov_average_trace_3d for the per-volume
     average."""
     trace = fov_average_trace_3d(movie, mask)

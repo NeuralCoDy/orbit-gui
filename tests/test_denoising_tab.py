@@ -154,8 +154,8 @@ def test_wavelet_time_commit_of_memmap_movie_fails_cleanly(tmp_path, monkeypatch
 
 
 def test_gaussian_with_zero_temporal_sigma_needs_no_margin_and_still_matches(tmp_path):
-    # spatial-only denoising (the tab's own default) shouldn't accidentally
-    # read/write outside its own chunk.
+    # Spatial-only denoising (the tab's default) must not read or write outside its own
+    # chunk.
     path, movie = _memmapped_movie(tmp_path)
     state = AppState()
     state.load(str(path), movie)
@@ -199,11 +199,10 @@ def test_pca_denoising_apply_and_commit_on_a_non_memmap_movie():
 
 
 def test_pca_denoising_commit_of_memmap_movie_fails_cleanly(tmp_path, monkeypatch):
-    # PCA Denoising's blocks are a global, blended tiling of the whole
-    # movie -- it can't be committed chunk-by-chunk against a memmap
-    # movie without changing the result (see _chunked_commit), so it
-    # should fail the same clean way wavelet_time already does rather
-    # than silently commit something inconsistent with its own preview.
+    # PCA Denoising blends overlapping blocks that tile the whole movie, so it cannot be
+    # committed chunk by chunk on a memory-mapped movie without changing the result (see
+    # _chunked_commit). It should fail cleanly, as wavelet_time does, instead of committing
+    # something that differs from its preview.
     monkeypatch.setattr("orbitapp.tabs.stage_tab.QMessageBox.critical", lambda *a, **k: None)
 
     path, movie = _memmapped_movie(tmp_path)
@@ -264,8 +263,7 @@ def test_residual_movie_is_playable_after_apply():
 
 
 def test_residual_preview_covers_whole_movie_when_under_the_cap():
-    # Well under the real 5000-frame cap -- the preview should still be
-    # the entire movie, unchanged from before this cap existed.
+    # Well under the 5000-frame cap, so the preview should be the entire movie.
     from orbitapp.tabs import denoising_tab
 
     rng = np.random.default_rng(5)
@@ -293,9 +291,8 @@ def test_residual_preview_caps_at_max_frames_for_long_movies(monkeypatch):
 
 
 def test_ljung_box_result_is_unaffected_by_the_residual_preview_cap(monkeypatch):
-    # Truncating the PREVIEW movie must not also shrink the whiteness
-    # test's own statistical scope -- it should see the same failure
-    # count whether or not the preview happens to be capped.
+    # Truncating the preview movie must not also shorten the data the whiteness test uses.
+    # It should report the same failure count whether or not the preview is capped.
     from orbitapp.tabs import denoising_tab
 
     rng = np.random.default_rng(6)
@@ -326,10 +323,9 @@ def test_3d_residual_preview_caps_at_max_frames_for_long_movies(monkeypatch):
 
 
 def test_depth_projected_residual_3d_matches_whole_volume_projection_regardless_of_block_size(monkeypatch):
-    # The volumetric residual is streamed a frame-block at a time to keep
-    # peak memory bounded (see orbit._blocks); it must still equal
-    # depth_project(movie - denoised) computed in one shot -- verified
-    # here with a forced 3-frame block size so several blocks run.
+    # The volumetric residual is computed one block of frames at a time to bound peak
+    # memory (see orbit._blocks). It must still equal depth_project(movie - denoised)
+    # computed in one step. A forced 3-frame block size makes several blocks run.
     from orbit._volumetric import depth_project
     from orbitapp.tabs import denoising_tab
 
@@ -354,7 +350,7 @@ def test_ljung_box_n_exclude_matches_each_algorithms_own_reach():
     from orbitapp.tabs.denoising_tab import _ljung_box_n_exclude
 
     assert _ljung_box_n_exclude("gaussian", {"temporal_sigma": 2.0}) == 8  # ceil(4*2.0), same as _temporal_margin
-    assert _ljung_box_n_exclude("gaussian", {"temporal_sigma": 0.0}) == 0  # spatial-only: no temporal reach at all
+    assert _ljung_box_n_exclude("gaussian", {"temporal_sigma": 0.0}) == 0  # spatial-only: no temporal extent
     assert _ljung_box_n_exclude("median", {"time_window": 5}) == 5
     assert _ljung_box_n_exclude("wavelet_time", {"level": 4}) == 16  # 2**4
     assert _ljung_box_n_exclude("wavelet_space", {}) == 0
@@ -362,13 +358,11 @@ def test_ljung_box_n_exclude_matches_each_algorithms_own_reach():
 
 
 def test_ljung_box_metric_substantially_improves_on_pure_noise_with_temporal_smoothing():
-    # Without excluding the smoothing filter's own reach, the residual
-    # of essentially ANY temporal filter fails the whiteness test almost
-    # everywhere even for pure noise input with no real signal removed
-    # -- this pins that the per-algorithm exclusion (_ljung_box_n_exclude)
-    # brings that down substantially, not that it's eliminated (some
-    # residual bias is inherent to smoothing/rank filters -- see that
-    # function's own docstring).
+    # If the lags within the filter's temporal extent are not excluded, the residual of
+    # almost any temporal filter fails the whiteness test almost everywhere, even for pure
+    # noise with no signal removed. This checks that the per-algorithm exclusion
+    # (_ljung_box_n_exclude) lowers the failure rate substantially. It does not remove it,
+    # because smoothing and rank filters leave some bias (see that function's docstring).
     rng = np.random.default_rng(0)
     height, width, n_frames = 20, 20, 500
     movie = rng.standard_normal((height, width, n_frames)).astype(np.float32)
@@ -385,7 +379,7 @@ def test_ljung_box_metric_substantially_improves_on_pure_noise_with_temporal_smo
 
     metrics = tab._extract_metrics(tab._pending_result)
     fail_fraction = metrics["ljung_box_failed"] / metrics["ljung_box_total"]
-    assert fail_fraction < 0.5  # far below what n_exclude=0 gives here (measured ~100%)
+    assert fail_fraction < 0.5  # n_exclude=0 gives about 100% failures here
 
 
 # -- Volumetric (state.volumetric) path ----------------------------------
@@ -422,7 +416,7 @@ def test_on_modality_changed_restricts_method_combo_to_gaussian_or_median_when_v
     assert model.item(3).isEnabled()  # Median
     assert not model.item(4).isEnabled()  # PCA
 
-    # Median stays selected across the toggle -- it already has a 3D implementation.
+    # Median stays selected across the toggle because it has a 3D implementation.
     tab.method_combo.setCurrentText("Median Filter")
     state.volumetric = False
     tab.on_modality_changed()
@@ -468,7 +462,7 @@ def test_volumetric_median_commit_of_a_memmap_movie_produces_a_4d_fits_memmap(tm
     tab.method_combo.setCurrentText("Median Filter")
     tab.median_space_spin.setValue(3)
     tab.median_time_spin.setValue(3)
-    tab._chunk_frames = 6  # small, so a 20-timepoint movie spans multiple chunks
+    tab._chunk_frames = 6  # small, so a 20-timepoint movie spans several chunks
     tab._apply()
     _wait(tab)
 
@@ -477,14 +471,13 @@ def test_volumetric_median_commit_of_a_memmap_movie_produces_a_4d_fits_memmap(tm
 
     committed = state.active_data()
     assert is_memmap(committed)
-    assert committed.shape == movie.shape  # the WHOLE volumetric movie, not just the preview
+    assert committed.shape == movie.shape  # the whole volumetric movie, not just the preview
     assert np.all(np.isfinite(np.asarray(committed)))
 
 
 def test_turning_volumetric_off_leaves_the_2d_denoising_path_unaffected():
-    # A regression check for the core constraint this whole feature was
-    # built under: with the toggle off, Apply/Commit behave exactly as
-    # they did before any volumetric code existed.
+    # Regression check: with the volumetric toggle off, Apply and Commit behave exactly as
+    # in the 2D-only code.
     state = AppState()
     movie = np.random.default_rng(2).standard_normal((10, 10, 12)).astype(np.float32)
     state.load("movie.tif", movie)
@@ -505,12 +498,11 @@ def test_turning_volumetric_off_leaves_the_2d_denoising_path_unaffected():
 
 
 class _FakeSweepDialog:
-    """Stands in for ParameterSweepDialog -- the real one's exec() would
-    block on a real event loop waiting for a user click. Captures what
-    the tab built the dialog with, and exec() returns as if the user
-    either picked ``accept_row`` (None = closed without picking).
-    Swallows metric_columns/render_metrics/score_description, which
-    DenoisingTab passes but these tests don't need to inspect."""
+    """Stands in for ParameterSweepDialog, whose exec() would block waiting for a user
+    click. Records what the tab built the dialog with. exec() returns as if the user picked
+    row ``accept_row`` (None means closed without picking). Ignores metric_columns,
+    render_metrics and score_description, which DenoisingTab passes but these tests do
+    not inspect."""
 
     last_instance: "_FakeSweepDialog | None" = None
 
@@ -556,7 +548,7 @@ def test_sweep_parameters_runs_the_selected_algorithms_sweep_and_ranks_it(monkey
         QApplication.processEvents()
 
     ranked = _FakeSweepDialog.last_instance.ranked
-    assert len(ranked) >= 6  # at least the grid stage's own 3x2 combinations
+    assert len(ranked) >= 6  # at least the grid stage's 3x2 combinations
     expected_keys = {"spatial_sigma", "temporal_sigma"}
     assert all(set(c["params"]) == expected_keys for c in ranked)
     assert [c["rank"] for c in ranked] == list(range(1, len(ranked) + 1))
@@ -585,11 +577,9 @@ def test_sweep_parameters_use_these_params_adopts_the_winner_via_restore_params(
 
 
 def test_sweep_parameters_for_wavelet_translates_threshold_method_to_widget_name(monkeypatch):
-    # Regression check: _SWEEP_SPECS uses denoise_wavelet_time's own
-    # kwarg "method", which disagrees with this tab's widget-facing
-    # "threshold_method" (see restore_params) -- restore_params alone
-    # would silently drop it without _sweep_params_to_widget_params's
-    # translation.
+    # Regression check: _SWEEP_SPECS uses denoise_wavelet_time's keyword argument "method",
+    # while this tab's widget key is "threshold_method" (see restore_params). Without the
+    # translation in _sweep_params_to_widget_params, restore_params would silently drop it.
     _patch_sweep_dialog(monkeypatch, accept_row=0)
 
     state = AppState()
@@ -610,9 +600,9 @@ def test_sweep_parameters_for_wavelet_translates_threshold_method_to_widget_name
 
 
 def test_sweep_parameters_for_pca_translates_pca_kwargs_to_widget_names(monkeypatch):
-    # Regression check: _SWEEP_SPECS' pca entry uses pca_denoise's own
-    # kwarg names (n_components, block_frames, ...), which disagree with
-    # this tab's "pca_"-prefixed widget names.
+    # Regression check: _SWEEP_SPECS' pca entry uses pca_denoise's keyword-argument names
+    # (n_components, block_frames, ...), which differ from this tab's "pca_"-prefixed
+    # widget names.
     _patch_sweep_dialog(monkeypatch, accept_row=0)
 
     state = AppState()
@@ -650,11 +640,9 @@ def test_sweep_disabled_for_volumetric_data():
 
 
 def test_sweep_specs_translate_to_keys_restore_params_recognizes():
-    # Guards against _SWEEP_SPECS (or _SWEEP_TO_WIDGET_KEYS) drifting
-    # from what restore_params actually knows how to set -- a param
-    # added to a _SWEEP_SPECS entry with no matching widget would
-    # otherwise show up fine in the sweep results table but silently
-    # fail to load when the user adopts it.
+    # Guards against _SWEEP_SPECS (or _SWEEP_TO_WIDGET_KEYS) going out of sync with what
+    # restore_params can set. A parameter added to _SWEEP_SPECS with no matching widget
+    # would appear in the sweep results table but silently fail to load when adopted.
     from orbitapp.tabs.denoising_tab import _SWEEP_SPECS, _sweep_params_to_widget_params
 
     known_keys = {

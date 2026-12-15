@@ -1,8 +1,7 @@
-"""Shared helper for volumetric (T, L, W, D) movies -- projecting a
-volume's depth axis away lands the movie in the exact (H, W, T)
-shape/axis convention every 2D display widget and quality metric in this
-codebase already expects, so those can be reused unmodified on a
-volumetric candidate rather than duplicated in 3D.
+"""Shared helper for volumetric (T, L, W, D) movies. Projecting away the
+depth axis gives the (H, W, T) layout that every 2D display widget and
+quality metric in this codebase expects, so those can be reused on a
+volumetric movie instead of being rewritten in 3D.
 """
 
 from __future__ import annotations
@@ -13,10 +12,10 @@ import numpy as np
 def depth_project(movie: np.ndarray, mode: str = "max") -> np.ndarray:
     """(T, L, W, D) -> (L, W, T) via a projection across depth.
 
-    ``mode="max"`` (default) is a maximum-intensity projection -- keeps
-    bright puncta as sharp peaks, so residual x/y/z misregistration shows
-    up as blur/doubling rather than being washed out the way a mean
-    projection would. ``mode="mean"`` is also available.
+    ``mode="max"`` (default) is a maximum-intensity projection. It keeps
+    bright puncta as sharp peaks, so leftover x/y/z misalignment appears as
+    blur or doubling instead of being averaged away as in a mean
+    projection. ``mode="mean"`` is also available.
     """
     if mode == "max":
         projected = movie.max(axis=3)

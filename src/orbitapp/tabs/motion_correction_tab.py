@@ -1,12 +1,16 @@
-"""Motion Correction tab: rigid, piecewise-rigid, or PatchWarp-style
-piecewise-affine registration (orbit.motion_correction.motion_correct),
-with quality metrics computed and shown alongside the before/after
-images rather than as an afterthought -- mMD/mCM/ECC (PatchWarp) plus
-singular-value-spectrum tightening and spatial PC maps (halo/crescent
-inspection).
+"""Motion Correction tab: rigid, piecewise-rigid (patch-based) or
+PatchWarp-style piecewise-affine registration
+(orbit.motion_correction.motion_correct). Quality metrics are shown next to
+the before/after images: PatchWarp's mMD (change in mean max-intensity
+projection), mCM (mean per-frame correlation to the mean image) and ECC
+(correlation between initial and final templates), the singular-value
+spectrum before and after (it should become more concentrated), and the top
+spatial principal-component (PC) maps, where halos or crescents indicate
+residual motion. See orbit.motion_metrics.
 
-Same Apply-produces-a-candidate / Commit-makes-it-active pattern as
-every StageTab -- see that module's docstring.
+The tab also offers Compare Methods (each method once with its defaults) and
+Sweep Parameters (a search over one method's parameters). Follows the
+StageTab Apply/Commit pattern (see stage_tab.py).
 """
 
 from __future__ import annotations
@@ -40,34 +44,33 @@ from .stage_tab import StageTab
 
 _DEFAULT_N_COMPONENTS = 20
 
-# Volumes to median for the bootstrap template. Each volume carries far
-# more signal than a 2D frame, so a small batch is plenty -- and the
-# median of the whole set would be another multi-GB transient.
+# Number of volumes whose median gives the initial template. Each volume
+# contains far more signal than a 2D frame, so a small batch is enough, and
+# the median of the whole set would need another multi-GB temporary array.
 _INIT_BATCH_3D = 30
 
-# Short, pipeline-breadcrumb-friendly names per method -- "Patch Warp"
-# matches how the user refers to it, not the combo box's longer label.
+# Short pipeline-breadcrumb names per method. "Patch Warp" matches how the
+# user refers to it, rather than the combo box's longer label.
 _METHOD_LABELS = {"rigid": "Rigid", "patch": "Patch-based", "patchwarp": "Patch Warp"}
 
-# The method combo box's own display text, by internal method key -- the
-# single source of truth for both the combo's addItems (_build_controls_row)
-# and _METHOD_DEFAULT_PARAMS' "method" field below, so the two can't drift
-# apart into a combo entry restore_params can no longer setCurrentText to.
+# The method combo box's text for each internal method key. Used for both
+# the combo's entries (_build_controls_row) and the "method" field of
+# _METHOD_DEFAULT_PARAMS below, so restore_params can always select the
+# entry named there.
 _METHOD_COMBO_TEXT = {
     "rigid": "Rigid", "patch": "Patch-based (non-rigid)", "patchwarp": "PatchWarp (piecewise-affine)",
 }
 
-# Each method's own built-in defaults (see their signatures in
-# orbit.motion_correction/orbit.patchwarp) restated as widget-facing
-# params dicts -- exactly _current_fingerprint's/restore_params's own
-# schema, so MethodComparisonDialog's "Use This Method" can hand its
-# chosen candidate's params straight to restore_params unchanged. Used
-# by the method-comparison stage (_run_method_comparison) to run every
-# method's out-of-the-box behavior, not whatever the OTHER method's
-# widgets currently happen to hold. Nothing enforces these numbers
-# against the real function signatures -- keep them in sync by hand if
-# rigid_motion_correct/patch_motion_correct/patchwarp_motion_correct's
-# own defaults ever change.
+# Each method's built-in defaults (see the signatures in
+# orbit.motion_correction and orbit.patchwarp), written with the widget
+# names that _current_fingerprint and restore_params use. That way
+# MethodComparisonDialog's "Use This Method" can pass the chosen
+# candidate's params straight to restore_params. _run_method_comparison
+# uses these so that each method runs with its own defaults, not the
+# current widget values. Nothing checks these numbers against the
+# function signatures, so update them by hand if the defaults of
+# rigid_motion_correct, patch_motion_correct or patchwarp_motion_correct
+# change.
 _METHOD_DEFAULT_PARAMS = {
     "rigid": {"method": _METHOD_COMBO_TEXT["rigid"], "max_shift": 15.0, "upsample_factor": 50, "n_iter": 1},
     "patch": {
@@ -80,16 +83,15 @@ _METHOD_DEFAULT_PARAMS = {
     },
 }
 
-# Parameter-sweep stage (see _run_parameter_sweep/orbit.motion_sweep) --
-# one spec per method, in orbit.motion_correction's own ALGORITHM-kwarg
-# names (unlike _METHOD_DEFAULT_PARAMS above, which is widget-facing),
-# since sweep_method's run_candidate calls motion_correct(movie,
-# method=method, **params) directly with no translation layer. "grid"
-# holds each method's 2 highest-impact parameters (the warm-start grid);
-# "coordinate" holds the rest, swept one at a time in the order given;
-# "fixed" holds everything else, held constant throughout. Candidate
-# values are the user's own confirmed sweep ranges, not derived from
-# anything -- keep them in sync by hand if those ranges change.
+# Parameter-sweep specs (see _run_parameter_sweep and
+# orbit.parameter_sweep), one per method. Keys are the algorithm's keyword
+# names, not the widget names of _METHOD_DEFAULT_PARAMS, because the sweep
+# calls motion_correct(movie, method=method, **params) directly. "grid"
+# holds the 2 parameters with the most effect on the result (searched as a
+# full grid first); "coordinate" holds the rest, swept one at a time in the
+# order given; "fixed" is held constant. The candidate values are sweep
+# ranges the user chose by hand, so update them here if those ranges
+# change.
 _SWEEP_SPECS = {
     "rigid": {
         "grid": {"max_shift": [10.0, 15.0, 20.0], "n_iter": [1]},
@@ -112,12 +114,11 @@ _SWEEP_SPECS = {
 def _after_registration_metrics(
     movie: np.ndarray, registered: np.ndarray, initial_template: np.ndarray, template: np.ndarray, n_components: int,
 ) -> dict:
-    """The metrics that depend on registration OUTPUT -- shared by every
-    path that already has a registered movie and its templates in hand
-    (Apply, the method-comparison stage, and the parameter sweep), as
-    opposed to sv_before/mcm_before, which depend only on the INPUT
-    movie and so are computed once per comparison/sweep run rather than
-    once per candidate (see _run_method_comparison/_run_parameter_sweep)."""
+    """The metrics that depend on the registration output. Shared by Apply,
+    the method comparison and the parameter sweep. sv_before and mcm_before
+    depend only on the input movie, so they are computed once per
+    comparison or sweep rather than per candidate (see
+    _run_method_comparison and _run_parameter_sweep)."""
     sv_after, pc_after = spatiotemporal_svd(registered, n_components=n_components)
     return {
         "mmd": mean_max_intensity_difference(movie, registered),
@@ -129,24 +130,22 @@ def _after_registration_metrics(
 
 
 def _without_pc_after(after: dict) -> dict:
-    """_after_registration_metrics' output, minus pc_after -- used by
-    the method-comparison and parameter-sweep stages (_register_and_score,
-    _run_sweep_candidate), neither of which needs the spatial PC maps
-    for their results table. A dict comprehension rather than hand-listing
-    the 4 keys to keep, so a future field added to _after_registration_metrics
-    is carried through automatically instead of silently dropped."""
+    """_after_registration_metrics' output without pc_after. Used by the
+    method comparison and parameter sweep (_register_and_score,
+    _run_sweep_candidate), whose results tables do not need the spatial PC
+    maps. Dropping one key, rather than listing the keys to keep, means a
+    new field added to _after_registration_metrics is kept automatically."""
     return {key: value for key, value in after.items() if key != "pc_after"}
 
 
 def _run_and_assess(movie: np.ndarray, method: str, n_components: int, **kwargs) -> dict:
-    """Runs off the GUI thread: registration plus every metric needed to
-    populate the tab, packaged into one dict.
+    """Worker function (runs off the GUI thread): registration plus every
+    metric the tab displays, in one dict.
 
-    Every metric that depends only on the input movie (sv_before,
-    mcm_before) is computed *before* motion_correct allocates its
-    float32 working copy, so the SVD's own scratch array and that copy
-    never coexist -- keeps Apply's peak near one working copy rather
-    than two-plus."""
+    The metrics that depend only on the input movie (sv_before, mcm_before)
+    are computed before motion_correct allocates its float32 working copy,
+    so the SVD's scratch array and that copy never exist at the same time.
+    This keeps Apply's peak memory near one working copy."""
     sv_before, _pc_before = spatiotemporal_svd(movie, n_components=n_components)
     mcm_before = mean_correlation_to_reference(movie)
 
@@ -165,18 +164,16 @@ def _run_and_assess(movie: np.ndarray, method: str, n_components: int, **kwargs)
 
 
 def _run_and_assess_3d(movie: np.ndarray, n_components: int, **kwargs) -> dict:
-    """Volumetric (T, L, W, D) counterpart of _run_and_assess -- runs the
-    3D rigid registration, then depth-projects both the input and the
-    registered volume to (L, W, T) so every 2D display widget and
-    orbit.motion_metrics function below can be reused unmodified rather
-    than duplicated in 3D (see orbit._volumetric.depth_project). ECC
-    compares the raw (L, W, D) templates directly instead -- it's just a
-    flattened Pearson correlation, already dimension-agnostic."""
-    # Everything derived from the input volume is computed (and its
-    # scratch freed) before rigid_motion_correct_3d allocates the
-    # full-size float32 registered volume, so the depth projection, the
-    # SVD's own working copy, and that registered volume don't all pile
-    # up at once.
+    """Volumetric (T, L, W, D) counterpart of _run_and_assess. Runs 3D rigid
+    registration, then max-projects the input and registered volumes over
+    depth to (L, W, T), so the 2D display widgets and orbit.motion_metrics
+    functions are reused unchanged (see orbit._volumetric.depth_project).
+    ECC compares the (L, W, D) templates directly, since it is a Pearson
+    correlation of the flattened arrays and works in any dimension."""
+    # Everything derived from the input volume is computed (and its scratch
+    # memory freed) before rigid_motion_correct_3d allocates the full-size
+    # float32 registered volume, so the depth projection, the SVD's working
+    # copy and the registered volume are never all in memory at once.
     projected_before = depth_project(movie)
     sv_before, _pc_before = spatiotemporal_svd(projected_before, n_components=n_components)
     mcm_before = mean_correlation_to_reference(projected_before)
@@ -188,8 +185,8 @@ def _run_and_assess_3d(movie: np.ndarray, n_components: int, **kwargs) -> dict:
     del projected_before
     sv_after, pc_after = spatiotemporal_svd(projected_after, n_components=n_components)
     return {
-        "registered": projected_after,  # (L, W, T) -- for display/metrics only
-        "registered_3d": registered,  # (T, L, W, D) -- the real array, for Commit
+        "registered": projected_after,  # (L, W, T), for display and metrics only
+        "registered_3d": registered,  # (T, L, W, D) full array, for Commit
         "shifts": shifts,
         "template": template,
         "initial_template": initial_template,
@@ -206,16 +203,13 @@ def _run_and_assess_3d(movie: np.ndarray, n_components: int, **kwargs) -> dict:
 def _register_and_score(
     movie: np.ndarray, method: str, params: dict, n_components: int, sv_before: np.ndarray, mcm_before: float,
 ) -> dict:
-    """One method-comparison candidate: runs ``method``'s own defaults
-    and returns just the small, candidate-sized fields rank_candidates
-    needs. ``sv_before``/``mcm_before`` are passed in rather than
-    recomputed here -- they depend only on ``movie``, which is identical
-    across every method being compared, so _run_method_comparison
-    computes them once rather than three times. The registration
-    output (registered/shifts/template/initial_template/pc_after) stays
-    local to this call and is freed on return, so the candidate list
-    never holds more than one method's movie-shaped arrays alive at a
-    time."""
+    """One method-comparison candidate: runs ``method`` with its defaults
+    and returns only the small fields rank_candidates needs.
+    ``sv_before`` and ``mcm_before`` depend only on ``movie``, which is the
+    same for every method, so _run_method_comparison computes them once.
+    The registration output (registered movie, shifts, templates,
+    pc_after) is freed on return, so at most one method's movie-sized
+    arrays are alive at a time."""
     registered, _shifts, template, initial_template = motion_correct(movie, method=method)
     after = _after_registration_metrics(movie, registered, initial_template, template, n_components)
     return {
@@ -228,11 +222,10 @@ def _register_and_score(
 
 
 def _run_method_comparison(movie: np.ndarray, n_components: int) -> list[dict]:
-    """Method-comparison stage: runs every 2D method once with its own
-    defaults (_METHOD_DEFAULT_PARAMS) against the same preview movie,
-    then ranks them via orbit.motion_selection.rank_candidates --
-    answers "which algorithm suits this data" before either one's own
-    parameters get tuned (the separate sweep stage)."""
+    """Method comparison: runs every 2D method once with its defaults
+    (_METHOD_DEFAULT_PARAMS) on the same preview movie and ranks them with
+    orbit.motion_selection.rank_candidates. This helps pick an algorithm
+    before tuning its parameters with the separate sweep."""
     sv_before, _pc_before = spatiotemporal_svd(movie, n_components=n_components)
     mcm_before = mean_correlation_to_reference(movie)
     candidates = [
@@ -245,23 +238,22 @@ def _run_method_comparison(movie: np.ndarray, n_components: int) -> list[dict]:
 def _run_sweep_candidate(
     movie: np.ndarray, method: str, n_components: int, sv_before: np.ndarray, mcm_before: float, params: dict,
 ) -> dict:
-    """The run_candidate callback orbit.motion_sweep.sweep_method calls
-    once per parameter combination -- ``params`` is already in
-    motion_correct's own kwarg names (see _SWEEP_SPECS), so it's passed
-    straight through with no translation. Returns just the metrics;
-    sweep_method attaches "params" itself (see its own _SweepRunner)."""
+    """The run_candidate callback that orbit.parameter_sweep.sweep_method
+    calls once per parameter combination. ``params`` already uses
+    motion_correct's keyword names (see _SWEEP_SPECS), so it is passed
+    through unchanged. Returns only the metrics; sweep_method adds "params"
+    itself (see its _SweepRunner)."""
     registered, _shifts, template, initial_template = motion_correct(movie, method=method, **params)
     after = _after_registration_metrics(movie, registered, initial_template, template, n_components)
     return {"mcm_before": mcm_before, "sv_before": sv_before, **_without_pc_after(after)}
 
 
 def _run_parameter_sweep(movie: np.ndarray, method: str, n_components: int) -> list[dict]:
-    """Parameter-sweep stage for one already-chosen method: a small
-    warm-start grid over _SWEEP_SPECS[method]'s 2 highest-impact
-    parameters, then a coordinate (one-at-a-time) search over the rest,
-    seeded from the grid's winner (orbit.motion_sweep.sweep_method).
-    Independent of the method-comparison stage above -- can be launched
-    directly against a single method the user has already settled on."""
+    """Parameter sweep for one chosen method: a small grid over the 2
+    "grid" parameters in _SWEEP_SPECS[method], then a one-at-a-time
+    (coordinate) search over the rest, starting from the best grid point
+    (orbit.parameter_sweep.sweep_method). Independent of the method
+    comparison, so it can run on a method the user has already chosen."""
     sv_before, _pc_before = spatiotemporal_svd(movie, n_components=n_components)
     mcm_before = mean_correlation_to_reference(movie)
     spec = _SWEEP_SPECS[method]
@@ -272,14 +264,11 @@ def _run_parameter_sweep(movie: np.ndarray, method: str, n_components: int) -> l
     )
 
 
-# _SWEEP_SPECS is in motion_correct's own algorithm-kwarg names, which
-# for PatchWarp disagree with this tab's widget-facing names (rigid and
-# patch happen to already match, since their widgets were named after
-# the algorithm's own kwargs to begin with) -- translates a sweep
-# winner's params before handing them to restore_params, which expects
-# the same widget-facing schema _current_fingerprint produces. Keys not
-# in this map (every rigid/patch key, and PatchWarp's own
-# ecc_iterations/overlap_frac/pyramid_levels) pass through unchanged.
+# Maps PatchWarp's _SWEEP_SPECS keys (motion_correct keyword names) to the
+# widget names that _current_fingerprint produces and restore_params
+# expects. Rigid and patch-based keys already match their widget names.
+# Keys not listed here (all rigid and patch keys, and PatchWarp's
+# ecc_iterations, overlap_frac and pyramid_levels) are the same in both.
 _PATCHWARP_SWEEP_TO_WIDGET_KEYS = {"grid_size": "patchwarp_grid", "rigid_max_shift": "max_shift", "rigid_n_iter": "n_iter"}
 
 
@@ -300,19 +289,17 @@ class MotionCorrectionTab(StageTab):
         self._compare_worker = None
         self._sweep_worker = None
         self._sweep_method_key: str | None = None
-        # Set by _record_adoption() when the user clicks "Use This Method"/
-        # "Use These Params" in either results dialog -- see that method
-        # and _adopted_metrics for how this is used (and invalidated) at
-        # commit time.
+        # Set by _record_adoption() when the user adopts a candidate from
+        # either results dialog. See _adopted_metrics for how it is used,
+        # and discarded, at commit time.
         self._adopted_provenance: dict | None = None
         super().__init__(state, apply_label="Apply Motion Correction", parent=parent)
-        self.on_modality_changed()  # reflects state.volumetric's initial value, if already set
+        self.on_modality_changed()  # apply state.volumetric's initial value, if already set
 
     def _build_controls_row(self) -> QHBoxLayout:
-        # All per-algorithm parameters live in the ParametersDialog popup
-        # below rather than sprawling across the tab -- this row is the
-        # only thing always visible: which algorithm, its parameters
-        # button, and the two actions (Apply / Commit).
+        # All per-algorithm parameters are in the ParametersDialog popup.
+        # This row holds the method choice, the Parameters button, Compare
+        # Methods, Sweep Parameters, and Apply/Commit.
         self.method_combo = QComboBox()
         self.method_combo.addItems(list(_METHOD_COMBO_TEXT.values()))
 
@@ -320,17 +307,14 @@ class MotionCorrectionTab(StageTab):
         self.upsample_spin = make_spinbox(1, 200, 20)
         self.n_iter_spin = make_spinbox(1, 20, 1)
         self.grid_size_spin = make_spinbox(4, 2000, 32)
-        # max_dev used to be auto-derived from max_shift (max(1.0, max_shift / 3))
-        # rather than its own widget -- changed so the parameter sweep (see
-        # _SWEEP_SPECS) can vary it independently; default matches
-        # patch_motion_correct's own default (3.0), not the old derived
-        # value, so this widget has exactly one source of truth for it.
+        # max_dev has its own widget so the parameter sweep (see
+        # _SWEEP_SPECS) can vary it independently of max_shift. Its default
+        # matches patch_motion_correct's default (3.0).
         self.max_dev_spin = make_spinbox(0, 200, 3.0, decimal=True)
-        # bin_width used to have no widget at all (relied on
-        # rigid_motion_correct/patch_motion_correct's own default of 200) --
-        # only affects Apply/the preview run; a chunked Commit always
-        # overrides it with StageTab's own I/O chunk size (see
-        # _chunked_commit) regardless of this widget's value.
+        # bin_width (default 200, as in rigid_motion_correct and
+        # patch_motion_correct) only affects Apply's preview run. A chunked
+        # Commit always replaces it with StageTab's I/O chunk size (see
+        # _chunked_commit).
         self.bin_width_spin = make_spinbox(10, 5000, 200)
         self.patchwarp_grid_spin = make_spinbox(1, 16, 4)
         self.overlap_frac_spin = make_spinbox(0.0, 0.5, 0.1, step=0.05, decimal=True)
@@ -402,15 +386,13 @@ class MotionCorrectionTab(StageTab):
         self.panel.add_metric_widget(pc_container)
 
     def _method_tools_available(self) -> bool:
-        """Whether Compare Methods/Sweep Parameters should be enabled
-        right now -- mirrors commit_controls' own apply-enabled
-        condition, since both only run the 2D methods (_SWEEP_SPECS has
-        no volumetric entry) and need data loaded. One place for this so
-        _on_data_reset, on_modality_changed, and each worker's own
-        finished/failed handlers can't drift apart -- a handler that
-        instead hardcoded True would re-enable a button even with no
-        data loaded or with volumetric data active, if either flipped
-        while that worker was running."""
+        """Whether Compare Methods and Sweep Parameters should be enabled:
+        data must be loaded and not volumetric, since both run only the 2D
+        methods (_SWEEP_SPECS has no volumetric entry). Kept in one place so
+        that _on_data_reset, on_modality_changed and each worker's finished
+        and failed handlers agree. A handler that simply re-enabled the
+        buttons would do so even if the data was unloaded or switched to
+        volumetric while the worker ran."""
         return self.state.active_data() is not None and not self.state.volumetric
 
     def _on_data_reset(self) -> None:
@@ -419,15 +401,12 @@ class MotionCorrectionTab(StageTab):
         self._adopted_provenance = None
 
     def _current_fingerprint(self) -> dict:
-        """Only the fields the *selected* method actually uses -- e.g.
-        Rigid never touches patchwarp_grid/ecc_iterations/pyramid_levels,
-        so recording them (alongside every other method's own unused
-        fields) would misrepresent what this commit actually ran with,
-        both in a saved session and in the "Generate Report" PDF. Mirrors
-        _method_and_kwargs's own per-method branching, kept separate
-        from it since that one also needs init_batch (never user-set)
-        and algorithm-facing key names (rigid_max_shift) rather than
-        these widget-facing ones."""
+        """Only the fields the selected method uses, so a saved session and
+        the "Generate Report" PDF do not list settings the commit never used
+        (e.g. ecc_iterations for a Rigid run). Branches per method like
+        _method_and_kwargs, but stays separate from it because that one also
+        needs init_batch (never set by the user) and the algorithm's keyword
+        names (e.g. rigid_max_shift) instead of these widget names."""
         method_text = self.method_combo.currentText()
         params = dict(
             method=method_text, max_shift=self.max_shift_spin.value(), n_iter=self.n_iter_spin.value(),
@@ -449,12 +428,11 @@ class MotionCorrectionTab(StageTab):
         return params
 
     def _param_spins(self) -> dict:
-        """Every widget-facing param key restore_params knows how to set,
-        keyed to its spin box -- pulled out of restore_params itself so
-        a test can check _SWEEP_SPECS/_sweep_params_to_widget_params'
-        keys are actually a subset of this, rather than that only being
-        a hand-written comment's promise (see test_motion_correction_tab.py's
-        test_sweep_specs_translate_to_keys_restore_params_recognizes)."""
+        """Every widget parameter key that restore_params can set, mapped to
+        its spin box. A separate method so a test can check that the keys
+        produced by _sweep_params_to_widget_params are a subset of these
+        (see test_sweep_specs_translate_to_keys_restore_params_recognizes
+        in test_motion_correction_tab.py)."""
         return {
             "max_shift": self.max_shift_spin, "upsample_factor": self.upsample_spin,
             "n_iter": self.n_iter_spin, "grid_size": self.grid_size_spin,
@@ -479,18 +457,16 @@ class MotionCorrectionTab(StageTab):
         return metrics
 
     def _record_adoption(self, source: str, candidate: dict, candidate_count: int) -> None:
-        """Called right after restore_params() in _on_compare_finished/
-        _on_sweep_finished -- snapshots the just-adopted candidate's own
-        score and how many candidates it was ranked against, plus a
-        fingerprint of "what Apply will run against right now" in the
-        exact (movie identity, params) shape StageTab._apply() itself
-        uses for self._pending_fingerprint (see _adopted_metrics).
-        Matching that shape, rather than comparing params alone, matters
-        because the movie Apply runs against can change identity without
-        any widget changing -- e.g. Commit replaces state.active_data()
-        with the just-corrected movie, so clicking Apply again (even with
-        every widget untouched) is a materially different run that this
-        adoption no longer describes."""
+        """Called right after restore_params() in _on_compare_finished and
+        _on_sweep_finished. Records the adopted candidate's score, how many
+        candidates it was ranked against, and a fingerprint of what Apply
+        would run now, in the same (movie identity, params) form that
+        StageTab._apply() uses for self._pending_fingerprint (see
+        _adopted_metrics). The movie identity is included because the input
+        can change without any widget changing. For example, Commit
+        replaces state.active_data() with the corrected movie, so a later
+        Apply with the same widgets is a different run that this adoption
+        no longer describes."""
         movie = self.state.active_data()
         fingerprint = (id(movie), tuple(sorted(self._current_fingerprint().items())))
         self._adopted_provenance = {
@@ -499,12 +475,11 @@ class MotionCorrectionTab(StageTab):
         }
 
     def _adopted_metrics(self) -> dict:
-        """The score/candidate-count of whichever comparison/sweep
-        candidate is currently adopted, for the Commit this Apply run
-        feeds into -- empty if nothing was ever adopted, or if its
-        fingerprint (see _record_adoption) no longer matches
-        self._pending_fingerprint, the same (movie identity, params)
-        pair StageTab._apply() just set for THIS run."""
+        """Score and candidate count of the adopted comparison or sweep
+        candidate, recorded with this Apply run's Commit. Empty if nothing
+        was adopted, or if the adoption's fingerprint (see _record_adoption)
+        does not match self._pending_fingerprint, the (movie identity,
+        params) pair StageTab._apply() set for this run."""
         if self._adopted_provenance is None:
             return {}
         if self._adopted_provenance["fingerprint"] != self._pending_fingerprint:
@@ -512,12 +487,13 @@ class MotionCorrectionTab(StageTab):
         return {key: value for key, value in self._adopted_provenance.items() if key != "fingerprint"}
 
     def _method_and_kwargs(self, init_batch: int) -> tuple[str, dict]:
-        """The algorithm name + kwargs _start_worker/_chunked_commit both
-        need, built from the current widget values. ``init_batch`` is
-        passed in rather than derived from a movie array here, since
-        Apply (preview, <=5000 frames) and a memmap Commit (the whole
-        movie, which could be far larger) need very different bounds --
-        the template bootstrap must never scan an entire huge movie."""
+        """The algorithm name and keyword arguments that _start_worker and
+        _chunked_commit need, built from the current widget values.
+        ``init_batch`` (the number of frames used to build the initial
+        template) is passed in because Apply (a preview of at most 5000
+        frames) and a memmap Commit (the whole, possibly much longer movie)
+        need different limits. Building the initial template must never
+        scan a whole huge movie."""
         method_text = self.method_combo.currentText()
         if method_text.startswith("Rigid"):
             method = "rigid"
@@ -556,39 +532,34 @@ class MotionCorrectionTab(StageTab):
         )
 
     def _disable_controls_for_background_job(self) -> None:
-        """Shared by _compare_methods and _sweep_parameters -- both are
-        independent FunctionWorkers that share self.busy_bar with each
-        other and with Apply/Commit's own worker, so only one may run at
-        a time: Compare Methods and Sweep Parameters disable each other
-        (a user clicking both in quick succession would otherwise race
-        two workers over one busy_bar), and Apply/Commit are disabled
-        for the same reason a chunked Commit already disables them
-        during ITS OWN worker (see StageTab._start_chunked_commit)."""
+        """Shared by _compare_methods and _sweep_parameters. Each runs its
+        own FunctionWorker, and all of them share self.busy_bar with the
+        Apply/Commit worker, so only one may run at a time. Compare Methods
+        and Sweep Parameters disable each other, and Apply/Commit are
+        disabled as during a chunked Commit (see
+        StageTab._start_chunked_commit)."""
         self.compare_btn.setEnabled(False)
         self.sweep_btn.setEnabled(False)
         self.commit_controls.set_apply_enabled(False)
         self.commit_controls.set_commit_enabled(False)
 
     def _restore_controls_after_background_job(self) -> None:
-        """Inverse of _disable_controls_for_background_job -- recomputed
-        from the actual current state (_method_tools_available(),
-        self._pending_result) rather than unconditionally re-enabled, so
-        a data reset or volumetric toggle that happened mid-run isn't
-        overwritten once the job finishes."""
+        """Inverse of _disable_controls_for_background_job. Each control's
+        state is recomputed (_method_tools_available(), self._pending_result)
+        rather than simply re-enabled, so a data reset or volumetric toggle
+        during the job is respected."""
         self.compare_btn.setEnabled(self._method_tools_available())
         self.sweep_btn.setEnabled(self._method_tools_available())
         self.commit_controls.set_apply_enabled(self.state.active_data() is not None)
         self.commit_controls.set_commit_enabled(self._pending_result is not None)
 
     def _compare_methods(self) -> None:
-        """Runs the method-comparison stage (_run_method_comparison) in
-        the background and shows its ranking in a MethodComparisonDialog
-        -- entirely separate from self.worker/_pending_result/Commit, so
-        running it never touches whatever Apply candidate (if any) is
-        already sitting in the panel. "Use This Method" only populates
-        the parameter widgets via restore_params; the user still has to
-        click Apply/Commit themselves, same as every other StageTab
-        action -- comparison never applies or commits on its own."""
+        """Runs the method comparison (_run_method_comparison) in the
+        background and shows the ranking in a MethodComparisonDialog. It is
+        separate from self.worker, _pending_result and Commit, so any Apply
+        candidate already in the panel is left alone. "Use This Method"
+        only sets the parameter widgets through restore_params. The user
+        still clicks Apply and Commit."""
         movie = self.state.active_data()
         if movie is None:
             QMessageBox.warning(self, "No data", "Load data on the Load tab first.")
@@ -619,15 +590,14 @@ class MotionCorrectionTab(StageTab):
         QMessageBox.critical(self, "Method comparison failed", message)
 
     def _sweep_parameters(self) -> None:
-        """Runs the parameter-sweep stage (_run_parameter_sweep) for
-        whichever method is CURRENTLY SELECTED in the combo, in the
-        background, and shows its ranking in a ParameterSweepDialog --
-        independent of _compare_methods (no method comparison needs to
-        run first) and, like it, never touches self.worker/_pending_result/
-        Commit on its own. The method is captured now (self._sweep_method_key)
-        rather than re-read from the combo once the worker finishes, so
-        a method switch while the sweep is running can't mislabel its
-        own results."""
+        """Runs the parameter sweep (_run_parameter_sweep) in the background
+        for the method currently selected in the combo, then shows the
+        ranking in a ParameterSweepDialog. No method comparison needs to run
+        first. Like _compare_methods, it never touches self.worker,
+        _pending_result or Commit. The method is stored now
+        (self._sweep_method_key) rather than read from the combo when the
+        worker finishes, so switching methods during the sweep cannot
+        mislabel the results."""
         movie = self.state.active_data()
         if movie is None:
             QMessageBox.warning(self, "No data", "Load data on the Load tab first.")
@@ -668,12 +638,11 @@ class MotionCorrectionTab(StageTab):
                 "PatchWarp doesn't yet support committing a memory-mapped movie -- use Rigid or "
                 "Patch-based for very large files, or turn off memory mapping on the Load tab."
             )
-        # Overrides whatever bin_width_spin holds -- a memmap Commit's
-        # bin_width IS its I/O chunk size (see _register_in_chunks),
-        # which must track self._chunk_frames to keep peak memory
-        # bounded; the widget's own value only ever applies to Apply's
-        # preview-sized, non-chunked run (see bin_width_spin's own
-        # comment in _build_controls_row).
+        # Replaces bin_width_spin's value. In a memmap Commit, bin_width is
+        # also the I/O chunk size (see _register_in_chunks in
+        # orbit.motion_correction), so it must equal self._chunk_frames to
+        # keep peak memory bounded. The widget's value applies only to
+        # Apply's preview run.
         kwargs["bin_width"] = self._chunk_frames
         output = create_fits_memmap(output_path, source.shape, np.float32)
         fn = rigid_motion_correct if method == "rigid" else patch_motion_correct
@@ -682,11 +651,10 @@ class MotionCorrectionTab(StageTab):
         return output
 
     def _render_result(self, result: dict) -> None:
-        # preview_slice/preview_slice_volumetric bound this to the same
-        # (<=5000-frame) preview Apply actually ran against -- self._input_movie
-        # can be a much longer memmap movie now that Commit re-runs against the
-        # whole thing, and a full mean over that would force a full read just
-        # to draw the "before" thumbnail.
+        # preview_slice and preview_slice_volumetric limit this to the same
+        # preview (at most 5000 frames) that Apply ran on. self._input_movie
+        # can be a much longer memmap movie, and a mean over all of it would
+        # read the whole movie just to draw the "before" thumbnail.
         if self.state.volumetric:
             self.panel.set_before_volume(preview_slice_volumetric(self._input_movie))
             self.panel.set_after_volume(result[self._result_key_3d])
@@ -702,8 +670,9 @@ class MotionCorrectionTab(StageTab):
             f"ECC(initial -> final template): {result['ecc']:.3f}"
         )
 
-        # Both curves normalized to "before"'s own peak, so "after" tightening
-        # (or not) reads directly off the same 0-1 scale "before" is plotted on.
+        # Both curves are divided by the largest "before" singular value, so
+        # both are on the same 0-1 axis and any concentration of the "after"
+        # spectrum can be compared directly.
         sv_before = result["sv_before"]
         norm = sv_before.max() if sv_before.max() > 0 else 1.0
         self.sv_plot.clear()
@@ -714,21 +683,18 @@ class MotionCorrectionTab(StageTab):
 
     # -- Volumetric (state.volumetric) path -----------------------------
     #
-    # A totally separate branch through each entry point below -- same
-    # pattern LoadTab._browse_folder established for the volumetric
-    # loader: check self.state.volumetric first, fall through to the
-    # unmodified 2D behavior above when it's off. Only Rigid has a 3D
-    # implementation (orbit.motion_correction_3d.rigid_motion_correct_3d),
-    # so the method combo is restricted to it whenever volumetric data is
-    # in play (see on_modality_changed). Registration always runs against
-    # the true (T, L, W, D) volume; depth_project (see _run_and_assess_3d)
-    # is only ever used to feed a display-friendly (L, W, T) projection
-    # into the existing 2D panel/metrics widgets above, unmodified.
+    # StageTab dispatches to these methods when state.volumetric is on.
+    # Only Rigid has a 3D implementation
+    # (orbit.motion_correction_3d.rigid_motion_correct_3d), so the method
+    # combo is restricted to it for volumetric data (see
+    # on_modality_changed). Registration always runs on the full
+    # (T, L, W, D) volume. depth_project (see _run_and_assess_3d) is used
+    # only to give the 2D panel and metrics an (L, W, T) projection.
 
     def on_modality_changed(self) -> None:
-        """Reacts to the Load tab's Volumetric toggle (wired in app.py) --
-        disables Patch-based/PatchWarp (no 3D implementation yet) and
-        forces the combo onto Rigid whenever volumetric data is in play."""
+        """Reacts to the Load tab's Volumetric toggle (wired in app.py). For
+        volumetric data, disables Patch-based and PatchWarp (no 3D
+        implementation yet) and switches the combo to Rigid."""
         volumetric = self.state.volumetric
         model = self.method_combo.model()
         for i in (1, 2):  # "Patch-based (non-rigid)", "PatchWarp (piecewise-affine)"
@@ -739,10 +705,10 @@ class MotionCorrectionTab(StageTab):
             self.method_combo.setCurrentIndex(0)
         self.compare_btn.setEnabled(self._method_tools_available())
         self.sweep_btn.setEnabled(self._method_tools_available())
-        # The Volumetric toggle changes which code path Apply runs
-        # (2D vs. 3D rigid) without reloading data, so a candidate
-        # adopted before the toggle no longer describes what Apply is
-        # about to do -- same reasoning as _on_data_reset clearing this.
+        # The Volumetric toggle changes which code Apply runs (2D or 3D
+        # rigid) without reloading data, so a candidate adopted before the
+        # toggle no longer describes the next Apply. _on_data_reset clears
+        # it for the same reason.
         self._adopted_provenance = None
 
     def _start_worker_volumetric(self, movie: np.ndarray) -> None:

@@ -1,8 +1,9 @@
-"""Greedy CNMF initialization, ported from CaImAn's initialization.greedyROI:
-repeatedly seed a new component at the brightest pixel of a (spatially
-blurred) residual, refine its footprint/trace via a small rank-1 nonnegative
-alternating least squares fit, then subtract it out before picking the next
-seed. A final low-rank NMF over what's left initializes the background.
+"""Greedy CNMF initialization, ported from CaImAn's initialization.greedyROI.
+Each new component is seeded at the highest-energy pixel of the spatially
+blurred residual, its footprint and trace are refined by a small rank-1
+nonnegative alternating least-squares fit, and it is subtracted before the
+next seed is picked. A low-rank NMF of what is left (estimate_background)
+initializes the background.
 """
 
 from __future__ import annotations
@@ -15,60 +16,47 @@ from ._masks import disk_mask
 
 
 def gaussian_blur_movie(movie: np.ndarray, sigma: float) -> np.ndarray:
-    """Per-frame spatial Gaussian blur (no blurring across time) -- makes
-    greedy peak-picking robust to single-pixel noise spikes.
+    """Spatial Gaussian blur of each frame (no blurring across time). Makes
+    greedy peak picking robust to single-pixel noise.
 
-    A 2D Gaussian blur is separable (blur rows, then blur columns), and
-    blurring a FIXED axis of the whole (H, W, T) movie at once is itself
-    just a linear operator on that axis -- so each pass is one matrix
-    multiply against an (H, H) or (W, W) operator, built once by probing
-    scipy.ndimage.gaussian_filter1d with an identity matrix (this
-    guarantees bit-identical results to calling it directly, without
-    hand-deriving its own kernel/boundary-reflection conventions).
-    Confirmed bit-identical (~1e-15, floating-point noise) to
-    scipy.ndimage.gaussian_filter across sigma in {0, 0.5, 1.0, 2.0, 3.7}
-    and non-square field-of-view shapes.
+    A 2D Gaussian blur is separable (blur rows, then columns), and
+    blurring one axis of the whole (H, W, T) movie is a linear operator on
+    that axis. So each pass is one matrix multiply with an (H, H) or
+    (W, W) operator. The operator is built by applying
+    scipy.ndimage.gaussian_filter1d to an identity matrix, so it uses
+    exactly scipy's kernel and boundary handling. The result agrees with
+    scipy.ndimage.gaussian_filter to about 1e-15 for sigma in
+    {0, 0.5, 1.0, 2.0, 3.7} and non-square frames.
 
-    This replaced an earlier cv2.GaussianBlur-per-frame version (itself
-    ~3.6x faster than a single whole-movie scipy.ndimage.gaussian_filter
-    call, profiling's original ~38%-of-a-whole-FOV-CNMF-run finding) --
-    profiling THAT version found ~76% of its own cost was the transpose
-    round-trip cv2 needed (one frame at a time, so time had to become
-    the leading axis first and get moved back after), not the blur
-    itself. This matmul form needs no transpose at all -- confirmed
-    ~2x faster again on the same real (256, 256, 2000) movie (~2.0s vs
-    ~4.0s), and slightly LOWER peak memory too (no longer needs a
-    transposed working copy on top of the blurred output)."""
+    This is about 2x faster (2.0 s versus 4.0 s on a real (256, 256, 2000)
+    movie) than blurring each frame with cv2.GaussianBlur, with slightly
+    lower peak memory. Most of the cv2 version's cost was moving time to
+    the leading axis and back, which the matrix form does not need."""
     if sigma <= 0:
         return movie.copy()
     height, width, _n_frames = movie.shape
-    # mode="reflect" (duplicates the edge pixel: d c b a | a b c d) is
-    # gaussian_filter1d's own default too, matching what the whole-movie
-    # gaussian_filter call this replaced always used -- named explicitly
-    # here anyway, since getting this wrong (e.g. "mirror", which does
-    # NOT duplicate the edge pixel) previously gave silently-wrong,
-    # not-obviously-wrong-looking results for a similar cv2 border-mode
-    # mismatch elsewhere in this codebase's own history.
+    # mode="reflect" repeats the edge pixel (d c b a | a b c d). It is
+    # gaussian_filter1d's default, but it is named here because a wrong
+    # mode (e.g. "mirror", which does not repeat the edge pixel) gives
+    # results that are wrong but look plausible.
     row_op = gaussian_filter1d(np.eye(height), sigma, axis=0, mode="reflect")
     col_op = row_op if width == height else gaussian_filter1d(np.eye(width), sigma, axis=0, mode="reflect")
     blurred_rows = np.tensordot(row_op, movie, axes=([1], [0]))  # blur the H axis; result stays (H, W, T)
-    # einsum, not a second tensordot, to land directly on (H, W, T) --
-    # tensordot's own convention would give (H, T, W) here (the
-    # contracted array's un-contracted axes come first, then the other
-    # operand's), needing a further transpose(+copy) to fix, defeating
-    # the whole point of avoiding a transpose in the first place.
+    # einsum instead of a second tensordot, to get (H, W, T) directly.
+    # tensordot would give (H, T, W) here (the first operand's remaining
+    # axes come first), which would need another transpose and copy.
     return np.einsum("hwt,wv->hvt", blurred_rows, col_op, optimize=True)
 
 
 def _rank1_als(patch: np.ndarray, n_iter: int) -> tuple[np.ndarray, np.ndarray]:
-    """Alternating nonnegative least-squares rank-1 factorization of
-    ``patch`` (n_pixels, T): a ``spatial`` (n_pixels,) x ``trace`` (T,)
-    pair minimizing ``||patch - outer(spatial, trace)||``, both clipped
-    nonnegative each step -- CaImAn's greedyROI "finetune" step. Shared
-    by finetune_component (a small masked patch per cell component) and
-    estimate_background's n_components=1 fast path (the whole
-    flattened residual at once) -- same ALS, applied at different
-    scales."""
+    """Rank-1 factorization of ``patch`` (n_pixels, T) by alternating
+    nonnegative least squares (ALS), CaImAn's greedyROI "finetune" step.
+    Finds a ``spatial`` (n_pixels,) and ``trace`` (T,) pair that reduces
+    ``||patch - outer(spatial, trace)||``. Each step clips both to be
+    nonnegative and scales ``spatial`` to unit L2 norm. Used by
+    finetune_component (a small masked patch per component) and by
+    estimate_background's n_components=1 path (the whole flattened
+    residual)."""
     trace = np.clip(patch.mean(axis=0), 0, None)
     spatial = np.ones(patch.shape[0])
     for _ in range(n_iter):
@@ -85,8 +73,8 @@ def _rank1_als(patch: np.ndarray, n_iter: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 def finetune_component(movie: np.ndarray, mask: np.ndarray, n_iter: int = 5) -> tuple[np.ndarray, np.ndarray]:
-    """Rank-1 nonnegative alternating-least-squares refinement of a
-    candidate footprint/trace pair, restricted to ``mask``'s pixels.
+    """Rank-1 nonnegative ALS fit of a footprint and trace (see
+    _rank1_als), restricted to ``mask``'s pixels.
     Returns a full (H, W) footprint (zero outside ``mask``) and a (T,)
     trace."""
     rows, cols = np.nonzero(mask)
@@ -101,19 +89,18 @@ def finetune_component(movie: np.ndarray, mask: np.ndarray, n_iter: int = 5) -> 
 def greedy_roi_init(
     movie: np.ndarray, n_components: int, gauss_sigma: float = 2.0, init_radius: float = 5.0
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Seeds ``n_components`` footprints one at a time at the brightest
-    remaining pixel of the (blurred) residual's per-pixel energy, refines
-    each via finetune_component, and subtracts it before picking the
-    next seed. Returns (footprints (K, H, W), traces (K, T)).
+    """Seeds ``n_components`` footprints one at a time. Each seed is the
+    pixel with the highest energy (sum of squares over time) in the
+    blurred residual, inside a disk of radius ``init_radius``. The
+    footprint and trace are refined with finetune_component and
+    subtracted before the next seed. Returns (footprints (K, H, W),
+    traces (K, T)).
 
-    The per-pixel energy map and the residual are both updated only
-    where a just-subtracted footprint could have actually changed them
-    (its own, typically small, seed disk) rather than recomputed over
-    the whole (H, W[, T]) array every iteration -- profiling showed the
-    full recompute was this function's dominant cost. footprint is exact
-    zero outside seed_mask by construction (see finetune_component), so
-    restricting the update to those pixels is algebraically identical to
-    the whole-array version, not an approximation."""
+    The energy map and residual are updated only inside the seed disk
+    just used, instead of over the whole array every time (the full
+    recompute was this function's largest cost). The footprint is exactly
+    zero outside the seed disk (see finetune_component), so the result is
+    identical to a full recompute."""
     height, width, _n_frames = movie.shape
     residual = gaussian_blur_movie(movie, gauss_sigma)
     energy = (residual**2).sum(axis=2)
@@ -134,28 +121,24 @@ def greedy_roi_init(
 
 
 def estimate_background(residual_movie: np.ndarray, n_components: int = 1) -> tuple[np.ndarray, np.ndarray]:
-    """Low-rank NMF background model over whatever's left after the cell
-    components are subtracted out -- CaImAn's own greedyROI background
-    step. Returns (spatial (H, W, n_bg), temporal (n_bg, T)).
+    """Low-rank NMF background model of what is left after the cell
+    components are subtracted (CaImAn's greedyROI background step).
+    Returns (spatial (H, W, n_bg), temporal (n_bg, T)).
 
-    Clips ``residual_movie`` to nonnegative in place (reshape is a view,
-    so this mutates the caller's array too) rather than allocating a
-    fresh clipped (H, W, T) copy -- callers of this internal helper
-    don't need their residual afterward, and this movie-sized array is
-    typically the single biggest temporary in a CNMF run.
+    Clips ``residual_movie`` to nonnegative values in place (reshape is a
+    view, so the caller's array changes too) instead of making a clipped
+    (H, W, T) copy. Callers do not need their residual afterward, and this
+    movie-sized array is often the largest temporary in a CNMF run.
 
-    n_components=1 -- this function's default, and the only value the
-    GUI exposes -- uses the same rank-1 ALS finetune_component uses per
-    cell component instead of sklearn's NMF: sklearn's fit was the
-    single largest cost in a whole-FOV CNMF run, a rank-1-specific
-    non-convergence pathology in its coordinate-descent solver (never
-    converges within max_iter=200 for rank 1, vs. 3-4 iterations for
-    rank 2-3 on equivalent data) -- the ALS reaches the same
-    reconstruction quality in ~1 iteration instead. n_components > 1
-    (not reachable from the GUI) still uses sklearn's NMF: a
-    from-scratch ALS generalization was tried and measured slower at
-    this scale, since sklearn's own convergence isn't the bottleneck for
-    rank >1 the way it was for rank 1."""
+    n_components=1 (the default, and the only value the GUI offers) uses
+    the same rank-1 ALS as finetune_component instead of sklearn's NMF.
+    sklearn's fit was the largest cost of a whole-FOV CNMF run because its
+    coordinate-descent solver does not converge within max_iter=200 at
+    rank 1 (it needs 3-4 iterations at rank 2-3 on similar data). The ALS
+    reaches the same reconstruction quality in about 1 iteration.
+    n_components > 1 (not offered in the GUI) still uses sklearn's NMF. An
+    ALS version for higher ranks was tried and was slower, since sklearn's
+    convergence is not the bottleneck there."""
     height, width, n_frames = residual_movie.shape
     flat = residual_movie.reshape(-1, n_frames)
     np.clip(flat, 0, None, out=flat)

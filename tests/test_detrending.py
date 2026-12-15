@@ -26,7 +26,7 @@ def _naive_running_percentile(trace, percentile, window):
 
 
 def test_fov_average_trace_is_mean_over_space_per_frame_normalized_to_the_first_frame():
-    movie = np.arange(2 * 3 * 4, dtype=float).reshape(2, 3, 4) + 1.0  # +1 so frame 0's mean isn't 0
+    movie = np.arange(2 * 3 * 4, dtype=float).reshape(2, 3, 4) + 1.0  # +1 so frame 0's mean is not 0
     trace = fov_average_trace(movie)
     assert trace.shape == (4,)
     assert trace[0] == 1.0
@@ -38,8 +38,8 @@ def test_fov_average_trace_ignores_pixels_outside_the_mask():
     rng = np.random.default_rng(0)
     movie = rng.standard_normal((5, 5, 10)) + 10.0
     mask = np.zeros((5, 5), dtype=bool)
-    mask[1:3, 1:3] = True  # a small real region -- the rest is "blank background"
-    movie[~mask] = 1e6  # a wildly different blank-space value that must NOT leak into the average
+    mask[1:3, 1:3] = True  # a small real region. The rest is blank background.
+    movie[~mask] = 1e6  # a very different background value that must not enter the average
 
     trace = fov_average_trace(movie, mask)
     expected = movie[mask].mean(axis=0)
@@ -48,8 +48,8 @@ def test_fov_average_trace_ignores_pixels_outside_the_mask():
 
 
 def test_fov_average_trace_returns_the_raw_trace_when_the_first_frame_s_mean_is_zero():
-    # A degenerate all-zero first frame can't be normalized against --
-    # falls back to the unnormalized trace rather than producing inf/nan.
+    # An all-zero first frame cannot be divided by, so the function falls back to the
+    # unnormalized trace instead of producing inf or nan.
     movie = np.zeros((2, 2, 3))
     movie[:, :, 1:] = 5.0
     trace = fov_average_trace(movie)
@@ -83,16 +83,15 @@ def test_fov_average_trace_3d_ignores_voxels_outside_the_mask():
 def test_running_percentile_trend_matches_naive_reference_across_window_sizes():
     rng = np.random.default_rng(0)
     trace = rng.standard_normal(60)
-    for window in (1, 3, 10, 30, 60, 200):  # 200 > len(trace) -- window larger than the trace
+    for window in (1, 3, 10, 30, 60, 200):  # 200 > len(trace): window longer than the trace
         fast = running_percentile_trend(trace, 25.0, window)
         ref = _naive_running_percentile(trace, 25.0, window)
         assert np.allclose(fast, ref)
 
 
 def test_running_percentile_trend_is_trailing_not_centered():
-    # A single spike at t=10 in an otherwise-zero trace should only
-    # raise the trend at and after t=10 (a trailing/causal window never
-    # looks ahead), not before it.
+    # A single spike at t=10 in an otherwise-zero trace should raise the trend only at and
+    # after t=10, because a trailing (causal) window never looks ahead.
     trace = np.zeros(30)
     trace[10] = 100.0
     trend = running_percentile_trend(trace, 99.0, window=5)
@@ -122,17 +121,16 @@ def test_detrend_movie_flattens_a_synthetic_multiplicative_drift():
     assert trend.shape == (n_frames,)
 
     corrected_trace = corrected.mean(axis=(0, 1))
-    # The raw trace drops by more than half; the corrected trace should
-    # stay much flatter across the same span.
+    # The raw trace drops by more than half. The corrected trace should stay much flatter
+    # across the same span.
     raw_drop = trace[0] - trace[-1]
     corrected_drop = abs(corrected_trace[-50:].mean() - corrected_trace[:50].mean())
     assert corrected_drop < raw_drop * 0.2
 
 
 def test_detrend_movie_preserves_overall_scale():
-    # Dividing by trend/mean(trend) (not just trend) should keep the
-    # movie's overall intensity level, not shrink/inflate it -- only the
-    # slow drift is removed.
+    # Dividing by trend/mean(trend) (not by trend) should keep the movie's mean intensity
+    # and remove only the slow drift.
     rng = np.random.default_rng(0)
     height, width, n_frames = 8, 8, 200
     decay = np.linspace(1.0, 0.6, n_frames)
@@ -153,13 +151,11 @@ def test_detrend_movie_with_no_drift_leaves_the_movie_almost_unchanged():
 
 
 def test_detrend_movie_correction_is_unaffected_by_the_trace_s_own_normalization():
-    # fov_average_trace's first-frame normalization only rescales trace/trend
-    # by a positive constant -- running_percentile_trend's percentile and the
-    # scale = trend/trend.mean() ratio both commute with (i.e. are invariant
-    # to) that rescaling, so the actual `corrected` movie must come out
-    # identical whether or not the trace happens to be normalized. Verified
-    # directly here against a manually-unnormalized trace/trend, rather than
-    # just asserted in the docstring.
+    # fov_average_trace divides the trace by its first-frame value, which only multiplies
+    # trace and trend by a positive constant. running_percentile_trend's percentile scales
+    # with that constant and the ratio trend/trend.mean() does not change, so the
+    # `corrected` movie must be identical whether or not the trace was divided. Checked
+    # here against an undivided trace and trend.
     rng = np.random.default_rng(3)
     height, width, n_frames = 8, 8, 150
     decay = np.linspace(1.0, 0.5, n_frames)
@@ -169,7 +165,7 @@ def test_detrend_movie_correction_is_unaffected_by_the_trace_s_own_normalization
 
     corrected, trace, trend = detrend_movie(movie, percentile=8.0, window=25)
 
-    raw_trace = movie.mean(axis=(0, 1))  # deliberately NOT normalized
+    raw_trace = movie.mean(axis=(0, 1))  # deliberately not divided by the first frame
     raw_trend = running_percentile_trend(raw_trace, 8.0, 25)
     raw_scale = raw_trend / raw_trend.mean()
     raw_corrected = movie / raw_scale[None, None, :]
@@ -189,14 +185,14 @@ def test_detrend_movie_accepts_a_mask_and_ignores_pixels_outside_it():
     mask = np.zeros((height, width), dtype=bool)
     mask[2:6, 2:6] = True
     movie_with_junk = movie.copy()
-    movie_with_junk[~mask] = 1e6  # blank background at a wildly different, non-decaying scale
+    movie_with_junk[~mask] = 1e6  # blank background at a very different, non-decaying level
 
     corrected, trace, _trend = detrend_movie(movie_with_junk, percentile=8.0, window=25, mask=mask)
     expected_corrected, expected_trace, _expected_trend = detrend_movie(movie, percentile=8.0, window=25, mask=mask)
 
     assert np.allclose(trace, expected_trace)
-    # The masked-in region should be corrected the same way regardless of
-    # what the (excluded) background pixels were doing.
+    # The region inside the mask should be corrected the same way whatever the excluded
+    # background pixels contain.
     assert np.allclose(corrected[mask], expected_corrected[mask], rtol=0.05)
 
 
@@ -242,10 +238,9 @@ def test_detrend_movie_3d_accepts_a_mask_and_ignores_voxels_outside_it():
 
 
 def _synthetic_exponential_trace(true_a=2.0, true_b=500.0, n_frames=2000, noise_std=0.02, n_transients=40, seed=0):
-    """A textbook-shaped photobleaching decay plus small Gaussian noise
-    plus a handful of large, POSITIVE-only transients (like real calcium
-    activity riding on top of the decay) -- the exact scenario the
-    asymmetric Huber loss exists to be robust against."""
+    """An exponential photobleaching decay plus small Gaussian noise and a few large,
+    positive-only transients (like calcium activity on top of the decay). The asymmetric
+    Huber loss is designed to be robust to these transients."""
     rng = np.random.default_rng(seed)
     t = np.arange(n_frames, dtype=np.float64)
     decay = true_a * np.exp(-t / true_b)
@@ -257,9 +252,8 @@ def _synthetic_exponential_trace(true_a=2.0, true_b=500.0, n_frames=2000, noise_
 
 
 def test_asymmetric_huber_matches_symmetric_huber_when_deltas_are_equal():
-    # With delta_pos == delta_neg, the asymmetric loss must reduce to
-    # plain (symmetric) Huber -- checked directly against Huber's own
-    # textbook piecewise formula, not just self-consistency.
+    # With delta_pos == delta_neg, the asymmetric loss must reduce to the symmetric Huber
+    # loss. Checked against Huber's piecewise formula, not just for self-consistency.
     r = np.linspace(-10, 10, 201)
     delta = 2.0
     got = _asymmetric_huber(r, delta, delta)
@@ -280,11 +274,10 @@ def test_asymmetric_huber_grad_matches_numerical_differentiation():
 
 
 def test_asymmetric_huber_penalizes_a_negative_residual_more_than_the_same_magnitude_positive_one():
-    # The whole point of the asymmetry: with delta_neg > delta_pos, a
-    # residual of a given magnitude costs MORE on the negative side (the
-    # fit overshooting the true trace) than the same magnitude on the
-    # positive side (a transient riding above the fit) -- once beyond
-    # both thresholds, not right at the origin where both are cheap.
+    # The purpose of the asymmetry: with delta_neg > delta_pos, a residual of a given
+    # absolute value costs more on the negative side (fit above the true trace) than on
+    # the positive side (a transient above the fit). This holds beyond both thresholds,
+    # not near zero where both costs are small.
     delta_pos, delta_neg = 1.0, 3.0
     magnitude = 5.0
     cost_pos = _asymmetric_huber(np.array([magnitude]), delta_pos, delta_neg)[0]
@@ -312,10 +305,9 @@ def test_fit_exponential_trend_is_more_robust_to_positive_transients_than_ordina
 
     robust_error = abs(robust_b - true_b)
     naive_error = abs(naive_b - true_b)
-    # The positive-only transients pull an ordinary least-squares fit's
-    # decay constant upward (a slower-looking decay, since large
-    # positive residuals cost it just as much as negative ones); the
-    # robust fit should recover the true b noticeably more accurately.
+    # The positive-only transients bias an ordinary least-squares fit's decay constant
+    # upward (a slower decay), because large positive residuals cost it as much as
+    # negative ones. The robust fit should recover the true b noticeably more accurately.
     assert robust_error < naive_error * 0.5
 
 
@@ -323,12 +315,12 @@ def test_exponential_trend_shape_matches_trace_length():
     _t, trace = _synthetic_exponential_trace(n_frames=300)
     trend = exponential_trend(trace)
     assert trend.shape == (300,)
-    assert np.all(trend > 0)  # a > 0, b > 0 by construction -- never zero or negative
+    assert np.all(trend > 0)  # a > 0 and b > 0 by construction, so the trend is never zero or negative
 
 
 def test_fit_exponential_trend_handles_a_constant_trace_without_error():
-    # Zero noise std (estimate_noise_std's own edge case) must not
-    # propagate into a zero/undefined Huber threshold or blow up the fit.
+    # A zero noise standard deviation (an edge case of estimate_noise_std) must not give a
+    # zero or undefined Huber threshold or make the fit diverge.
     trace = np.full(100, 5.0)
     a, b = fit_exponential_trend(trace)
     assert np.isfinite(a) and a > 0
@@ -336,26 +328,17 @@ def test_fit_exponential_trend_handles_a_constant_trace_without_error():
 
 
 def test_fit_exponential_trend_recovers_a_fast_decay_in_a_much_longer_trace():
-    # Regression test: a real failure -- once a fast decay (b much
-    # smaller than the recording length, here a 20000-frame trace with
-    # b=150) has dropped the trace down into the noise for most of the
-    # recording, an unweighted log-linear initial guess over the WHOLE
-    # trace let that long, uninformative near-zero tail dominate the
-    # fitted slope (initial guess came out a0=0.0002, b0=13023 instead
-    # of anywhere near 1.0/150), corrupting the starting point badly
-    # enough that the optimizer got stuck there too (final fit b=787.5,
-    # plus an overflow warning from log_b drifting to an extreme value)
-    # -- first found via DetrendingTab's own memmap-commit test at a
-    # shorter trace length with an additional artificial hard-clip floor
-    # compounding the same underlying issue. _initial_exponential_guess
-    # now restricts itself to the still-above-noise-floor portion of the
-    # trace -- see its own docstring. Deliberately NOT using
-    # _synthetic_exponential_trace here: its own default noise_std (0.02)
-    # happens to be just large enough that the OLD, buggy initial guess
-    # still recovered on this exact trace length despite visibly
-    # unstable optimizer warnings along the way -- this lower, still
-    # entirely realistic noise level (0.01) reproduces the actual failure
-    # (a clearly wrong final answer, not just noisy warnings) reliably.
+    # Regression test for a real failure. A fast decay (b much smaller than the recording
+    # length; here b=150 on a 20000-frame trace) drops the trace into the noise for most of
+    # the recording. A log-linear initial guess over the whole trace let that long,
+    # near-zero tail dominate the fitted slope (a0=0.0002, b0=13023 instead of b0 near
+    # 150). The optimizer then stayed near that bad start (final b=787.5, plus an overflow
+    # warning as log_b drifted to an extreme value). It was first found by DetrendingTab's
+    # memmap-commit test. _initial_exponential_guess now uses only the part of the trace
+    # above the noise floor (see its docstring). This test does not use
+    # _synthetic_exponential_trace: its default noise_std (0.02) let the old initial guess
+    # still recover at this trace length, with only optimizer warnings. The lower,
+    # still realistic noise level 0.01 reliably reproduces the wrong final answer.
     rng = np.random.default_rng(1)
     true_a, true_b, n_frames = 1.0, 150.0, 20000
     t = np.arange(n_frames, dtype=np.float64)
@@ -370,7 +353,7 @@ def test_detrend_movie_exponential_flattens_a_synthetic_multiplicative_drift():
     rng = np.random.default_rng(0)
     height, width, n_frames = 10, 10, 400
     t = np.arange(n_frames, dtype=np.float64)
-    decay = np.exp(-t / 150.0)  # true exponential drift, not the linear one detrend_movie's own test uses
+    decay = np.exp(-t / 150.0)  # exponential drift, not the linear one detrend_movie's test uses
     movie = (rng.standard_normal((height, width, n_frames)) * 0.01 + 1.0) * decay[None, None, :]
     movie = np.clip(movie, 0.01, None)
 

@@ -15,10 +15,9 @@ def qapp():
 
 @pytest.fixture(autouse=True)
 def _restore_accent():
-    # theme.ACCENT/DISABLED are genuine mutable global state (see
-    # set_accent_color) -- restore both after each test here so a
-    # color-changing test can't leak into another (in this file or any
-    # other test module run in the same process).
+    # theme.ACCENT and theme.DISABLED are mutable global state (see set_accent_color).
+    # Restore both after each test so a color change cannot leak into other tests run in
+    # the same process.
     original_accent, original_disabled = theme.ACCENT, theme.DISABLED
     yield
     theme.ACCENT = original_accent
@@ -26,9 +25,8 @@ def _restore_accent():
 
 
 class _FakeDialog:
-    """Stands in for a real StepParamsDialog in tests that monkeypatch
-    it out -- only .exec() is ever called on the real thing at the
-    _PipelineDiagram._show_params call site."""
+    """Stands in for StepParamsDialog in tests that monkeypatch it.
+    _PipelineDiagram._show_params only calls .exec() on it."""
 
     def exec(self):
         pass
@@ -60,9 +58,8 @@ def test_set_report_busy_disables_and_relabels_the_button():
 
 def test_report_button_and_data_label_share_the_top_left_column():
     header = HeaderBar()
-    # Both widgets sit in the same top-left vertical column (report
-    # button above data status) -- confirmed by both being direct
-    # children of the same layout item, distinct from the title label.
+    # Both widgets sit in the same top-left column (report button above data status). This
+    # only checks that both are children of the header itself.
     assert header.report_btn.parentWidget() is header
     assert header.data_label.parentWidget() is header
 
@@ -77,7 +74,7 @@ def test_options_button_opens_a_dialog_with_a_font_size_control(monkeypatch):
 
     header.options_btn.click()
 
-    assert opened == [100]  # the low end of the slider == the current default (1x)
+    assert opened == [100]  # the slider's low end is the default text size
 
 
 def test_options_dialog_reopens_at_the_last_scale_the_user_set(monkeypatch):
@@ -124,7 +121,7 @@ def test_changing_font_scale_refreshes_the_title_and_pipeline_arrow_fonts(monkey
 
     after_title = header.title_label.font().pointSize()
     assert after_title > before_title
-    assert after_title == app.font().pointSize() + 2  # same fixed bump, over the new scaled base
+    assert after_title == app.font().pointSize() + 2  # still 2 points above the new scaled base size
 
     header._on_font_scale_changed(1.0)  # reset for other tests
 

@@ -1,10 +1,9 @@
-"""Tests for the optional compiled FISTA accelerator (orbit.seudo._native).
-Not required for Real-SEUDO to work -- estimate.py falls back to the pure-
-Python solver whenever it hasn't been built (`bash
-src/orbit/seudo/_native/build_native.sh`), so this whole suite must pass
-identically whether or not that build has happened here: correctness/
-matching-output tests are skipped (not failed) when NATIVE_AVAILABLE is
-False, while the fallback-safety tests always run.
+"""Tests for the optional compiled FISTA solver (orbit.seudo._native).
+Real-SEUDO does not need it: estimate.py falls back to the pure-Python solver
+when it has not been built (`bash src/orbit/seudo/_native/build_native.sh`).
+This suite must therefore pass whether or not it is built. Tests that compare
+outputs are skipped (not failed) when NATIVE_AVAILABLE is False, and the
+fallback-safety tests always run.
 """
 import numpy as np
 import pytest
@@ -35,17 +34,17 @@ def _single_blob_movie(mov_y=30, mov_x=30, n_frames=60, onset=10, amplitude=5.0,
 
 
 def test_native_available_is_a_bool():
-    # Whichever way it goes in this environment, it must be a plain bool
-    # (not None, not an exception) -- the rest of the codebase branches on
-    # it directly (e.g. StreamingState.use_native = fit.use_native and
+    # Whether or not the extension is built here, this must be a plain bool
+    # (not None, not an exception). The rest of the code branches on it
+    # directly (e.g. StreamingState.use_native = fit.use_native and
     # _native.NATIVE_AVAILABLE).
     assert isinstance(_native.NATIVE_AVAILABLE, bool)
 
 
 def test_streaming_with_use_native_true_never_errors_regardless_of_availability():
-    # FitParams.use_native defaults to True -- this must be safe (silent
-    # fallback to pure Python) whether or not the extension is built here,
-    # per its own docstring's promise.
+    # FitParams.use_native defaults to True. As its docstring states, this
+    # must be safe (silent fallback to pure Python) whether or not the
+    # extension is built here.
     movie, _blob = _single_blob_movie(n_frames=20)
     state = StreamingState(
         movie.shape[:2],
@@ -74,10 +73,10 @@ def test_streaming_with_use_native_false_never_uses_native_even_if_available():
 
 @requires_native
 def test_native_blob_conv_constructs_for_a_real_kernel_and_window_size():
-    # BlobConv doesn't expose its convolution directly to Python (only used
-    # internally by fista_native) -- the actual convolution math is
-    # exercised indirectly via the full-solve comparison tests below. This
-    # just confirms construction succeeds for a real kernel/window size.
+    # BlobConv does not expose its convolution to Python (only fista_native
+    # uses it internally). The full-solve comparison tests below cover the
+    # convolution math. This only checks that construction succeeds for a
+    # real kernel and window size.
     kernel = make_seudo_blob(3.0)
     native_conv = _native.make_native_blob_conv(kernel, 33, 33)
     assert native_conv is not None
@@ -112,8 +111,8 @@ def test_native_fista_matches_python_fista_on_synthetic_problem():
     r_native = A(w_native) - b
     obj_py = 0.5 * np.dot(r_py, r_py) + np.dot(lam, w_py)
     obj_native = 0.5 * np.dot(r_native, r_native) + np.dot(lam, w_native)
-    # Same algorithm, same stopping criterion, ported line-for-line -- not
-    # just "close", bit-identical to float64 precision.
+    # Same algorithm and stopping criterion, ported line for line, so the
+    # results must agree to 1e-9, far tighter than "close".
     assert np.allclose(w_py, w_native, atol=1e-9)
     assert abs(obj_py - obj_native) < 1e-9
 

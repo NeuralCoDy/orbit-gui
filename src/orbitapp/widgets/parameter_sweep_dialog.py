@@ -1,19 +1,15 @@
-"""Results table for a parameter-sweep stage (orbit.parameter_sweep.sweep_method) --
-shows every distinct candidate the sweep ran (grid stage plus coordinate
-stage), ranked by whichever domain's rank_candidates the sweep was given,
-so the user can pick a winner. Hands its params dict (in the underlying
-function's own kwarg names, not yet translated to the tab's widget-facing
-ones -- each tab does its own translation, e.g.
-motion_correction_tab._sweep_params_to_widget_params) back to the caller
-rather than applying anything itself. The table/selection/button
-mechanics live in RankedCandidatesDialog, shared with
-MethodComparisonDialog.
+"""Results table for a parameter sweep (orbit.parameter_sweep.sweep_method). Lists every
+distinct candidate the sweep ran (grid stage plus one-at-a-time coordinate stage), ranked
+by the rank_candidates function the sweep was given, so the user can pick one. The dialog
+applies nothing. It returns the chosen params dict to the caller using the underlying
+function's keyword-argument names. Each tab translates those to its own widget names (e.g.
+motion_correction_tab._sweep_params_to_widget_params). The table, selection and buttons
+live in RankedCandidatesDialog, shared with MethodComparisonDialog.
 
-``metric_columns``/``render_metrics``/``score_description`` default to
-motion correction's own metrics (this dialog's original use); a
-different domain -- e.g. DenoisingTab's own sweep -- passes its own
-(see orbitapp.widgets.method_comparison_dialog.MOTION_METRIC_COLUMNS/
-motion_metric_values for the shape expected).
+``metric_columns``, ``render_metrics`` and ``score_description`` default to the
+motion-correction metrics. Other stages (e.g. DenoisingTab's sweep) pass their own. See
+method_comparison_dialog.MOTION_METRIC_COLUMNS and motion_metric_values for the expected
+shape.
 """
 
 from __future__ import annotations

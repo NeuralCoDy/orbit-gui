@@ -1,17 +1,15 @@
-"""Save tab: two HDF5 outputs (see orbitapp.session_io for the exact
-schema) -- "Save Pipeline" always writes just the reproducibility recipe
-(ordered steps + parameters, correlation seed/threshold per ROI, ROI
-Validation's last-used auto-classify/Run-SEUDO parameters); "Full Save"
-additionally writes an output file with the actual derived results (ROI
-masks/traces/spike_traces/neuropil_traces, each stage's QC metrics, ROI
-Validation's classification/transient times). Movies are never saved --
-"Load Session" re-associates with the original file via its recorded
-path instead.
+"""Save tab: writes two kinds of HDF5 file (see orbitapp.session_io for the
+schema). "Save Pipeline" writes only the reproducibility recipe: the ordered
+steps and their parameters, the seed and threshold of each correlation-based
+ROI, and ROI Validation's last-used auto-classify and Run-SEUDO parameters.
+"Full Save" also writes an output file with the derived results: ROI masks,
+traces, spike traces and neuropil traces, each stage's QC metrics, and ROI
+Validation's classifications and transient times. Movies are never saved.
+"Load Session" reopens the original movie from its recorded path instead.
 
-This tab only handles gathering data to write and files to read; actually
-reconstructing AppState and refreshing every other tab from a loaded
-session is MainWindow's job (see its _on_session_loaded), the same way
-MainWindow already orchestrates every other cross-tab refresh.
+This tab only collects the data to write and reads the files back. MainWindow
+rebuilds AppState and refreshes the other tabs from a loaded session (see its
+_on_session_loaded), as it does for every other cross-tab refresh.
 """
 
 from __future__ import annotations
@@ -29,9 +27,10 @@ _FILE_FILTER = "HDF5 files (*.h5 *.hdf5)"
 
 
 def _derive_paths(base_path: str) -> tuple[Path, Path]:
-    """From one user-chosen path, the paired (pipeline, output) paths a
-    Full Save writes -- strips an existing _pipeline/_output suffix
-    first so re-saving to a name you picked before doesn't stack them."""
+    """The paired (pipeline, output) paths a Full Save writes, derived from
+    one user-chosen path. An existing _pipeline or _output suffix is
+    stripped first so that re-saving to an earlier name does not stack
+    suffixes."""
     p = Path(base_path)
     stem = p.stem
     for suffix in ("_pipeline", "_output"):
@@ -50,10 +49,10 @@ def _sibling_path(path: str, from_tag: str, to_tag: str) -> Path | None:
 
 
 def _load_with_sibling(path: str) -> tuple[dict | None, dict | None]:
-    """Loads whichever of (pipeline, output) the chosen file actually is,
-    then tries to also load its sibling (by the _pipeline/_output naming
-    convention) so a Full Save's pair gets restored together from
-    picking just one of the two files."""
+    """Loads the chosen file as a pipeline or output file (whichever it is),
+    then also loads its sibling if one exists under the _pipeline/_output
+    naming convention. Picking either file of a Full Save pair restores
+    both."""
     pipeline_data = output_data = None
     try:
         pipeline_data = session_io.load_pipeline(path)

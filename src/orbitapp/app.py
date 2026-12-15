@@ -1,5 +1,4 @@
-"""Main orbitapp window: a persistent header + one tab per pipeline
-stage. More stage tabs arrive as their phases are implemented.
+"""Main orbitapp window: a persistent header and one tab per pipeline stage.
 """
 
 from __future__ import annotations
@@ -64,11 +63,10 @@ class MainWindow(QMainWindow):
         self.roi_validation_tab = ROIValidationTab(self.state)
         self.save_tab = SaveTab(self.state, self.roi_validation_tab)
 
-        # Every tab that reads active_data() -- refreshed whenever new data
-        # loads or any stage below commits a change (see the wiring loop).
+        # Every tab that reads active_data(). Each is refreshed when new data
+        # loads or a tab in _mutating_tabs commits (see the wiring loop).
         # ROI Validation also depends on state.rois, which only Source
-        # Extraction's Commit changes -- wired separately below since it's
-        # not one of _mutating_tabs (that set changes the active *movie*).
+        # Extraction's Commit changes, so that is wired separately below.
         self._stage_tabs = [
             self.projections_tab,
             self.motion_correction_tab,
@@ -79,10 +77,9 @@ class MainWindow(QMainWindow):
             self.source_extraction_tab,
             self.roi_validation_tab,
         ]
-        # Subset that can mutate the active *movie* (Commit). Source
-        # Extraction's Commit only adds to state.rois -- active_data() is
-        # unchanged, so there's nothing for other movie-consuming tabs to
-        # refresh -- it's wired to the header breadcrumb separately below.
+        # Tabs whose Commit changes the active movie. Source Extraction's
+        # Commit only adds to state.rois and leaves active_data() unchanged,
+        # so it is wired only to the header and ROI Validation below.
         self._mutating_tabs = [
             self.motion_correction_tab, self.mask_tab, self.denoising_tab, self.detrending_tab,
             self.normalization_tab,
@@ -108,10 +105,9 @@ class MainWindow(QMainWindow):
         central_layout.addWidget(self.tabs)
         self.setCentralWidget(central)
 
-        # CPU (bottom-left) / RAM (bottom-right) usage, on the status
-        # bar's own native left/right line -- see resource_monitor.py's
-        # docstring for why these are system-wide rather than just this
-        # process's own footprint.
+        # CPU (bottom left) and RAM (bottom right) usage in the status bar.
+        # See resource_monitor.py for why these are system-wide rather than
+        # this process only.
         add_resource_monitor(self.statusBar())
 
         self.load_tab.data_loaded.connect(self._on_data_loaded)
@@ -142,10 +138,8 @@ class MainWindow(QMainWindow):
         if movie is None or path is None:
             summary = None
         elif self.state.volumetric:
-            # format_header_summary hard-assumes a 3D (H, W, T) movie
-            # (height, width, n_frames = movie.shape) -- a volumetric
-            # (T, L, W, D) movie needs its own one-liner rather than a
-            # change to that shared, 2D-only helper.
+            # format_header_summary expects an (H, W, T) movie, so a
+            # volumetric (T, L, W, D) movie gets its own summary here.
             n_frames, length, width, depth = movie.shape
             summary = f"{Path(path).name}  --  {length} x {width} x {depth}, {n_frames} time-steps"
         else:
@@ -154,30 +148,27 @@ class MainWindow(QMainWindow):
         self._refresh_header_pipeline()
 
     def _refresh_header_pipeline(self) -> None:
-        """Pushes the current pipeline breadcrumb (+ each step's
-        recorded params, for the header's click-to-show-params boxes)
-        into the header -- shared by every place that changes what the
-        breadcrumb should show."""
+        """Send the current pipeline breadcrumb, with each step's recorded
+        params (shown when a header box is clicked), to the header."""
         self.header.set_pipeline(
             self.state.pipeline, self.state.modality_modifiers(), [step.params for step in self.state.steps]
         )
 
     def _on_data_committed(self) -> None:
-        """A stage tab committed a new active dataset (see
-        orbitapp.widgets.CommitControls) -- reflect the updated pipeline
-        breadcrumb."""
+        """A stage tab committed (see orbitapp.widgets.CommitControls), so
+        update the pipeline breadcrumb."""
         self._refresh_header_pipeline()
 
     def _on_modality_changed(self) -> None:
-        """One of the Load tab's data-modality toggles flipped -- only
-        the header caption reflects this today (see AppState.
-        modality_modifiers)."""
+        """A Load tab data-modality toggle changed. Here only the header
+        caption is updated (see AppState.modality_modifiers); some tabs also
+        connect to modality_changed directly."""
         self._refresh_header_pipeline()
 
     def _on_session_loaded(self, session: dict) -> None:
-        """SaveTab only reads/writes files -- reconstructing AppState and
-        refreshing every other tab from what it loaded is done here,
-        same as every other cross-tab wiring in this class."""
+        """Rebuild AppState from a loaded session and refresh every tab.
+        SaveTab only reads and writes the files; cross-tab wiring lives in
+        this class."""
         pipeline = session.get("pipeline")
         output = session.get("output")
 
@@ -205,9 +196,9 @@ class MainWindow(QMainWindow):
 
         if output is not None:
             self.state.rois = output["rois"]
-            # the pipeline file (if also loaded) is the only place
-            # seed_loc/params survive -- the output file only has the
-            # mask/trace/spike/neuropil arrays, matched back up by id.
+            # seed_loc and params are stored only in the pipeline file. The
+            # output file has the mask/trace/spike/neuropil arrays, matched
+            # to the pipeline entries by id.
             if pipeline is not None:
                 meta_by_id = {meta["id"]: meta for meta in pipeline["source_extraction_rois"]}
                 for roi in self.state.rois:
@@ -231,7 +222,7 @@ class MainWindow(QMainWindow):
             self.roi_validation_tab.import_results(output["roi_validation_results"])
 
     def _on_generate_report_clicked(self) -> None:
-        if len(self.state.steps) <= 1:  # only "Load" -- nothing committed to report on
+        if len(self.state.steps) <= 1:  # only "Load", so nothing committed to report on
             QMessageBox.information(
                 self, "Nothing to report", "Commit at least one pipeline stage before generating a report."
             )
@@ -241,12 +232,12 @@ class MainWindow(QMainWindow):
             return
 
         self.header.set_report_busy(True)
-        # A bare FunctionWorker rather than run_worker -- this compact
-        # header has no BusyBar of its own (see HeaderBar.set_report_busy).
+        # A plain FunctionWorker instead of run_worker, because the header
+        # has no BusyBar (see HeaderBar.set_report_busy).
         self.report_worker = FunctionWorker(report.render_report, self.state, self.roi_validation_tab, Path(path))
 
         def _joined(handler, arg):
-            self.report_worker.wait()  # see run_worker's own docstring for why this matters
+            self.report_worker.wait()  # see run_worker's docstring for why this is needed
             handler(arg)
 
         self.report_worker.finished_ok.connect(lambda pdf_path: _joined(self._on_report_finished, pdf_path))

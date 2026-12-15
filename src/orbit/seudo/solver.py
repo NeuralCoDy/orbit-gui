@@ -1,10 +1,10 @@
-"""FISTA solver for the nonnegative weighted-L1 problem, ported from the
-`seudo` package's solver.py:
+"""FISTA (fast iterative shrinkage-thresholding algorithm) solver for the
+nonnegative weighted-L1 problem, ported from the `seudo` package's solver.py:
 
     minimize_{x >= 0}  0.5 * ||A(x) - b||^2 + lambda^T x
 
-Since x is constrained nonnegative, the L1 penalty is linear on the
-feasible set, so the proximal step is just a shifted ReLU.
+Because x is constrained to be nonnegative, the L1 penalty is linear on the
+feasible set. The proximal step is therefore a shifted ReLU, max(0, x - shift).
 """
 
 from __future__ import annotations
@@ -24,19 +24,20 @@ def fista_nonneg_weighted_l1(
     max_iter: int = 1000,
     l0: float = 1.0,
 ) -> tuple[np.ndarray, int, float]:
-    """Minimize 0.5*||A(x) - b||^2 + lam^T x over x >= 0. A/At: forward and
-    adjoint linear operators. lam: per-coordinate L1 weight, >= 0. Returns
-    (x, n_iter, L) -- L (the final backtracking step-size/Lipschitz
-    estimate) is worth passing back in as the NEXT call's l0 whenever A
-    doesn't change between calls (e.g. the same known cell's window,
-    frame to frame): L only ever grows within one solve, and the true
-    Lipschitz constant of a fixed quadratic operator is the same every
-    time, so restarting from l0=1.0 every call forces the backtracking
-    search to rediscover the SAME L from scratch every time -- confirmed
-    on real data this was over half of all forward-operator evaluations
-    in the streaming (short, ~2.4-iteration) regime. See fista_native.cpp
-    (seudo/_native) for the same optimization on the compiled path, and
-    StreamingState's own per-cell L cache for how it's threaded through."""
+    """Minimize 0.5*||A(x) - b||^2 + lam^T x over x >= 0.
+
+    A, At: forward and adjoint linear operators. lam: per-coordinate L1
+    weight, >= 0. Returns (x, n_iter, L), where L is the final backtracking
+    estimate of the Lipschitz constant (1 / step size).
+
+    When A does not change between calls (e.g. the same known cell's window,
+    frame to frame), pass L back in as the next call's l0. L only grows
+    within one solve, and the Lipschitz constant of a fixed operator does not
+    change, so starting from l0=1.0 every call makes the backtracking search
+    find the same L again each time. On real data, in the streaming case of
+    about 2.4 iterations per solve, that search was over half of all
+    forward-operator evaluations. fista_native.cpp (seudo/_native) does the
+    same on the compiled path, and streaming.py keeps L per cell."""
     x = np.array(x0, dtype=float, copy=True)
     y = x.copy()
     t = 1.0

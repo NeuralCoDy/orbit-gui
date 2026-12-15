@@ -1,8 +1,9 @@
-"""Runs one pipeline stage on a synthetic movie in its own process and
-prints its peak RSS in KB (Linux/macOS ru_maxrss) -- invoked via
-subprocess from test_memory_usage.py so each measurement starts from a
-clean process, not contaminated by whatever else has run earlier in the
-same pytest session.
+"""Runs one pipeline stage on a synthetic movie in its own process.
+test_memory_usage.py launches it as a subprocess so each measurement starts
+in a fresh process, unaffected by earlier tests in the same pytest session.
+The parent measures peak memory by polling /proc/<pid>/status (VmHWM). The
+ru_maxrss value printed at the end is not used by the tests, because it can
+be inflated by the parent's memory (see test_memory_usage.py).
 """
 
 from __future__ import annotations
@@ -35,11 +36,11 @@ def _make_volume(n_frames: int, length: int, width: int, depth: int, dtype: str)
 
 def _run(stage: str, height: int, width: int, n_frames: int, dtype: str, n_stages: int = 5) -> None:
     if stage == "motion_rigid_3d":
-        # Whole-volume 3D rigid registration on a (T, L, W, D) movie --
-        # like "motion_rigid" but for volumetric data, which OOM-crashed
-        # a real session. The trailing arg (n_stages' slot) is the depth
-        # D here. init_batch is capped as MotionCorrectionTab does it, so
-        # the bootstrap median doesn't scan the whole set.
+        # Whole-volume 3D rigid registration on a (T, L, W, D) movie. Like
+        # "motion_rigid" but for volumetric data, which once ran out of
+        # memory in a real session. The trailing arg (n_stages' slot) is the
+        # depth D here. init_batch is capped as MotionCorrectionTab caps it,
+        # so the initial median template does not scan every volume.
         from orbit.motion_correction_3d import rigid_motion_correct_3d
 
         volume = _make_volume(n_frames, height, width, n_stages, dtype)
@@ -82,10 +83,10 @@ def _run(stage: str, height: int, width: int, n_frames: int, dtype: str, n_stage
 
         rigid_motion_correct(movie, bin_width=200, n_iter=1)
     elif stage == "motion_rigid_memmap":
-        # The Commit-time chunked path (StageTab._chunked_commit /
-        # MotionCorrectionTab._chunked_commit): input is a real memmap,
-        # output is a new FITS-backed memmap written chunk by chunk --
-        # peak RSS should stay bounded by chunk size, not total frames.
+        # The chunked path used at Commit (StageTab._chunked_commit /
+        # MotionCorrectionTab._chunked_commit). Input is a real memmap and
+        # output is a new FITS-backed memmap written chunk by chunk, so peak
+        # RSS should depend on chunk size, not total frame count.
         from orbitapp.fits_io import create_fits_memmap
         from orbitapp.io import load_movie
         from orbit.motion_correction import rigid_motion_correct
@@ -132,34 +133,29 @@ def _run(stage: str, height: int, width: int, n_frames: int, dtype: str, n_stage
 
 
 def _run_gui_pipeline(movie: np.ndarray, n_stages: int) -> None:
-    """Drives ``n_stages`` real StageTab commits in sequence (Motion
-    Correction -> Mask -> Denoising -> Normalization -> Detrending) --
-    the GUI layer's own equivalent of the raw-algorithm stages above,
-    catching a regression in StageTab/FunctionWorker's own reference-
-    holding (self._input_movie, the panel's "after" movie,
-    FunctionWorker.args/kwargs) rather than anything about a single
-    algorithm's own internal memory use (already covered above). See
-    StageTab._clear_stale_candidate's and FunctionWorker's own docstrings
-    for the bug this guards against: before those existed, every
-    StageTab-derived tab kept its own full-size input/candidate movie
-    alive for the rest of the app's lifetime once Apply had been clicked
-    on it even once -- confirmed via a real 5-stage pipeline run on a
-    real ~1GB dataset, ~9.4GB of that kind of waste alone, on top of
-    another ~5GB held by finished-but-still-referenced FunctionWorker
-    instances. ``n_stages`` lets test_memory_usage.py compare a short vs
-    long pipeline's peak RSS (see its own scaling-style test) rather than
-    just pinning one absolute number, which is what actually catches
-    "grows with pipeline depth" regressions specifically."""
+    """Runs ``n_stages`` real StageTab commits in sequence (Motion Correction
+    -> Mask -> Denoising -> Normalization -> Detrending). This is the GUI-layer
+    counterpart of the algorithm stages above. It catches movies kept alive
+    by StageTab/FunctionWorker references (self._input_movie, the panel's
+    "after" movie, FunctionWorker.args/kwargs), not memory use inside one
+    algorithm. See the docstrings of StageTab._clear_stale_candidate and
+    FunctionWorker for the bug: without them, every StageTab-derived tab
+    keeps its full-size input/candidate movie alive for the rest of the app's
+    lifetime after one click of Apply. On a real 5-stage run with a ~1GB
+    dataset this wasted ~9.4GB, plus ~5GB held by finished FunctionWorker
+    instances that were still referenced. ``n_stages`` lets
+    test_memory_usage.py compare the peak RSS of a short and a long pipeline
+    instead of checking one absolute number, which is what catches memory
+    that grows with pipeline depth."""
     import os
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
-    # Qt's own QApplication singleton stays alive globally once
-    # constructed (same as every other test fixture's
-    # ``QApplication.instance() or QApplication([])`` -- see
-    # tests/test_stage_tab.py's qapp fixture), so no local reference
-    # needs to be kept around here.
+    # The QApplication singleton stays alive globally once constructed (as
+    # in the tests' ``QApplication.instance() or QApplication([])`` qapp
+    # fixtures, e.g. tests/test_stage_tab.py), so no local reference is
+    # needed.
     QApplication.instance() or QApplication([])
 
     from orbitapp.state import AppState
@@ -198,10 +194,10 @@ def _run_gui_pipeline(movie: np.ndarray, n_stages: int) -> None:
 
 if __name__ == "__main__":
     _stage, _h, _w, _t, _dtype = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
-    # optional trailing arg: number of StageTab commits to drive for
-    # "gui_pipeline" (see _run_gui_pipeline), or the depth D for
-    # "motion_rigid_3d" -- every other stage ignores it.
+    # optional trailing arg: number of StageTab commits for "gui_pipeline"
+    # (see _run_gui_pipeline), or the depth D for "motion_rigid_3d" and the
+    # "proj_*_3d" stages. Every other stage ignores it.
     _n_stages = int(sys.argv[6]) if len(sys.argv) > 6 else 5
     _run(_stage, _h, _w, _t, _dtype, _n_stages)
-    # ru_maxrss is KB on Linux, bytes on macOS -- this repo's CI/dev target is Linux.
+    # ru_maxrss is in KB on Linux and bytes on macOS; this repo targets Linux.
     print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)

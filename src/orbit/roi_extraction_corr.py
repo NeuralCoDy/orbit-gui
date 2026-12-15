@@ -1,32 +1,31 @@
-"""Correlation-based ROI selection: grow a mask from one seed pixel, ported
+"""Correlation-based ROI selection: grow a mask from one seed pixel. Ported
 from roiapp's corr_based_masks.py (itself a port of corrBasedMasks_new.m).
-Adapted from roiapp's `datamap.IMG` object wrapper to a plain (H, W, T)
-ndarray, and from roiapp's "monkey_ind"-calibrated neuropil radii (a
-recording-rig-specific constant with no orbit-gui equivalent) to explicit
-pixel radii.
+roiapp's `datamap.IMG` object is replaced by a plain (H, W, T) ndarray, and
+its neuropil radii calibrated by "monkey_ind" (a constant specific to one
+recording rig, with no orbit-gui equivalent) are replaced by explicit pixel
+radii.
 
-Three growth strategies, selected via ``growth_method``:
+Three growth strategies, selected with ``growth_method``:
 
-- 'local_corr_threshold' (this module's default): thresholds an
-  already-computed local-correlation image directly and takes the
-  connected component containing the seed pixel. Recovers exactly what a
-  Local Correlation projection visually shows, by construction.
-- 'fixed_seed': correlates every pixel's full timeseries (within a
-  max_dist search disk) against ONE fixed seed timeseries, thresholds
-  that correlation map, and cleans the thresholded blob. Correlation
-  necessarily decays with distance from that one fixed reference point.
-- 'flood_fill': iterative region growing -- starts from the seed, then
-  repeatedly correlates every pixel adjacent to the CURRENT mask against
-  the CURRENT mask's own (progressively less noisy) mean trace, adding
-  whichever pass threshold, until nothing new is added.
+- 'local_corr_threshold' (the default): thresholds a precomputed local
+  correlation image inside the search disk and cleans the result with
+  _clean_roi (keeping the region at the seed pixel). The mask matches the
+  region a Local Correlation projection shows.
+- 'fixed_seed': correlates every pixel's full time series (within a
+  ``max_dist`` search disk) with one fixed seed time series, thresholds
+  that correlation map, and cleans the result. The correlation falls off
+  with distance from that one reference point.
+- 'flood_fill': iterative region growing. Starting from the seed, it
+  repeatedly correlates every pixel next to the current mask with the
+  current mask's mean trace (which gets less noisy as the mask grows) and
+  adds those above the threshold, until nothing new is added.
 
-All three support the same auto-threshold search: when no explicit
-threshold is given, sweeps a fixed threshold range (0.6-0.9, falling back
-to 0.05-0.59 when nothing in it grows a mask) and picks whichever
-maximizes an auto-threshold objective (see ``_method_objective``) computed
-against a neuropil-ring trace -- used only to pick the best threshold
-during the search, not to correct the final returned trace (see
-``roi_from_seed``'s docstring).
+All three use the same automatic threshold search when no threshold is
+given. It sweeps thresholds 0.6-0.9 (or 0.05-0.59 if no threshold in that
+range gives a mask that can be scored) and picks the one that maximizes
+an objective comparing the cell trace with its neuropil-ring trace (see
+``_method_objective``). The neuropil trace is used only to pick the
+threshold, not to correct the returned trace.
 """
 
 from __future__ import annotations
@@ -44,9 +43,9 @@ from ._peak_picking import select_separated_pixels
 from .neuropil import neuropil_ring_mask
 
 _THRESH_RANGE = np.linspace(0.6, 0.9, 31)  # 0.6:0.01:0.9 inclusive
-# Fallback sweep when no threshold in _THRESH_RANGE grows a mask at all --
-# low-SNR movies (e.g. fast voltage imaging) whose local-correlation image
-# peaks well below 0.6 would otherwise always get an empty ROI.
+# Fallback sweep when no threshold in _THRESH_RANGE gives a mask that can be
+# scored. Low-SNR movies (e.g. fast voltage imaging) whose local correlation
+# image peaks well below 0.6 would otherwise always get an empty ROI.
 _LOW_THRESH_RANGE = np.linspace(0.05, 0.59, 55)  # 0.05:0.01:0.59 inclusive
 _SEARCH_FRAME_LIMIT = 1000  # cap frames used during the auto-threshold search for speed
 
@@ -54,7 +53,7 @@ _SEARCH_FRAME_LIMIT = 1000  # cap frames used during the auto-threshold search f
 @dataclass
 class CorrMaskResult:
     mask: np.ndarray  # (H, W) bool
-    trace: np.ndarray  # (T,) float, plain masked-mean of the fluorescence movie
+    trace: np.ndarray  # (T,) float, mean of the movie over the mask
     thresh: float
 
 
@@ -64,9 +63,10 @@ def _make_distance_map(height: int, width: int, pix_loc: tuple[int, int], max_di
 
 
 def _clean_roi(roi_init: np.ndarray, pix_loc: tuple[int, int]) -> np.ndarray:
-    """Post-process a thresholded binary blob: keep the connected component
-    containing pix_loc (or nearest to it), drop any strictly-larger
-    component and any island smaller than half its area, then fill holes."""
+    """Cleans a thresholded binary mask. The main region is the
+    8-connected region containing pix_loc (or the one nearest to it). Any
+    other region larger than the main one or smaller than half its area is
+    dropped, and holes in the regions that remain are filled."""
     roi_init = np.asarray(roi_init, dtype=bool)
     if not roi_init.any():
         return np.zeros_like(roi_init)
@@ -109,8 +109,8 @@ def _clean_roi(roi_init: np.ndarray, pix_loc: tuple[int, int]) -> np.ndarray:
 
 def _clamped_block_bounds(height: int, width: int, pix_loc: tuple[int, int], radius: int) -> tuple[int, int, int, int]:
     """Row/col bounds (r0, r1, c0, c1) of a (2*radius+1)-square centered at
-    pix_loc, clamped to image bounds -- shared by every seed-block-radius
-    use (seed trace extraction, flood-fill's initial mask)."""
+    pix_loc, clamped to the image. Used for the seed block (seed trace
+    extraction and flood fill's initial mask)."""
     radius = max(radius, 0)
     r0 = max(0, pix_loc[0] - radius)
     r1 = min(height, pix_loc[0] + radius + 1)
@@ -120,11 +120,11 @@ def _clamped_block_bounds(height: int, width: int, pix_loc: tuple[int, int], rad
 
 
 def _extract_seed_trace(movie: np.ndarray, pix_loc: tuple[int, int], seed_block_radius: int) -> np.ndarray:
-    """The seed timeseries correlated against every pixel in the search
-    disk. seed_block_radius=0: just the clicked pixel's own trace.
-    seed_block_radius>0: the mean trace over a
-    (2*seed_block_radius+1)-square block centered on the click, clamped at
-    the image border -- less noisy than a single pixel's raw timeseries."""
+    """The seed time series that every pixel in the search disk is
+    correlated with. With seed_block_radius=0 it is the clicked pixel's
+    trace. With seed_block_radius>0 it is the mean trace over a
+    (2*seed_block_radius+1)-square block centered on the click (clamped at
+    the image border), which is less noisy than one pixel."""
     if seed_block_radius <= 0:
         return np.asarray(movie[pix_loc[0], pix_loc[1], :], dtype=np.float64)
 
@@ -135,9 +135,9 @@ def _extract_seed_trace(movie: np.ndarray, pix_loc: tuple[int, int], seed_block_
 
 
 def _corr_to_reference(traces: np.ndarray, reference: np.ndarray) -> np.ndarray:
-    """Pearson correlation of each row in ``traces`` against a zero-mean,
-    unit-norm ``reference`` vector -- shared by the fixed-seed and
-    flood-fill correlation-map computations."""
+    """Pearson correlation of each row of ``traces`` with ``reference``,
+    which must already have zero mean and unit L2 norm. Shared by the
+    fixed-seed and flood-fill methods."""
     centered = traces - traces.mean(axis=1, keepdims=True)
     norms = np.linalg.norm(centered, axis=1)
     normalized = np.divide(centered, norms[:, None], out=np.zeros_like(centered), where=norms[:, None] > 0)
@@ -163,11 +163,11 @@ def _compute_corr_coef_map(
 def _flood_fill_corr_mask(
     movie: np.ndarray, pix_loc: tuple[int, int], thresh: float, disk_mask: np.ndarray, seed_block_radius: int
 ) -> np.ndarray:
-    """Iterative region growing: starts the mask at the seed, then repeats:
-    compute the CURRENT mask's own mean trace (normalized), test every
-    pixel 8-connected-adjacent to the mask and within disk_mask against
-    it, add whichever exceed thresh, and repeat until a round adds
-    nothing. Vectorized per round rather than one-pixel-at-a-time."""
+    """Iterative region growing. The mask starts as the seed block (inside
+    disk_mask). Each round computes the current mask's mean trace,
+    correlates it with every pixel 8-connected to the mask and inside
+    disk_mask, and adds those above thresh. Stops when a round adds
+    nothing. Each round is vectorized over all the edge pixels."""
     height, width = movie.shape[0], movie.shape[1]
     mask = np.zeros((height, width), dtype=bool)
     r0, r1, c0, c1 = _clamped_block_bounds(height, width, pix_loc, seed_block_radius)
@@ -219,9 +219,11 @@ def _search_best_threshold(
     thresh_range: np.ndarray = _THRESH_RANGE,
 ) -> float | None:
     """Sweeps ``thresh_range``, scoring each candidate mask's cell trace
-    against its neuropil-ring trace, and returns the threshold maximizing
-    _method_objective -- or None when no candidate could be scored (every
-    mask, or its neuropil ring, empty). ``candidate_mask_fn(thresh) -> (H, W) bool``."""
+    against its neuropil-ring trace, and returns the threshold that
+    maximizes _method_objective. Returns None when no candidate could be
+    scored (every mask, or its neuropil ring, is empty). Only the first
+    _SEARCH_FRAME_LIMIT frames are used, for speed.
+    ``candidate_mask_fn(thresh)`` returns an (H, W) bool mask."""
     objective_vals = np.full(len(thresh_range), np.nan)
     for n, candidate in enumerate(thresh_range):
         candidate_mask = candidate_mask_fn(candidate)
@@ -248,12 +250,13 @@ def roi_from_seed(
     growth_method: str = "local_corr_threshold",
     local_corr_image: np.ndarray | None = None,
 ) -> CorrMaskResult:
-    """Grows one ROI mask from a single seed pixel. ``thresh=None`` triggers
-    an auto-threshold search (see module docstring); ``method`` is the
-    search objective ('cellnpdiff' or 'cellnpdecorr'), ignored when
-    ``thresh`` is given explicitly. The returned trace is a plain
-    masked-mean of the fluorescence movie -- neuropil correction is not
-    applied to it, only used internally to pick the best threshold."""
+    """Grows one ROI mask from a single seed pixel, within ``max_dist``
+    pixels of it. ``thresh=None`` runs the automatic threshold search (see
+    the module docstring), and ``method`` selects its objective
+    ('cellnpdiff' or 'cellnpdecorr'). ``method`` is ignored when
+    ``thresh`` is given, and a negative ``thresh`` is replaced by its
+    absolute value. The returned trace is the mean of the movie over the
+    mask, without neuropil correction."""
     if growth_method not in ("fixed_seed", "flood_fill", "local_corr_threshold"):
         raise ValueError(f"Unrecognized growth_method: {growth_method!r}")
     if growth_method == "local_corr_threshold" and local_corr_image is None:
@@ -283,7 +286,7 @@ def roi_from_seed(
             if thresh is not None:
                 break
         else:
-            thresh = float(_THRESH_RANGE[0])  # nothing grows at any threshold: an empty mask
+            thresh = float(_THRESH_RANGE[0])  # no threshold could be scored, so use the lowest standard one
 
     mask = candidate_fn(thresh)
     trace = masked_mean_trace(movie, mask)
@@ -293,12 +296,12 @@ def roi_from_seed(
 def find_seed_candidates(
     local_corr_image: np.ndarray, n_seeds: int, min_separation_frac: float = 0.05, min_corr: float = 0.3
 ) -> list[tuple[int, int]]:
-    """Auto-picks up to ``n_seeds`` candidate seed pixels from local
-    correlation peaks, mutually separated by at least
-    ``min_separation_frac`` of the field of view's longer dimension, and
-    above ``min_corr`` -- feeds the "auto-select seeds" supervised mode:
-    each candidate still gets grown into a mask via roi_from_seed and
-    reviewed like a manual click, nothing is accepted automatically."""
+    """Picks up to ``n_seeds`` candidate seed pixels at local correlation
+    peaks, at least ``min_separation_frac`` times the field of view's
+    longer side apart, and keeps those with correlation >= ``min_corr``.
+    Used by the "auto-select seeds" mode, where each candidate is grown
+    into a mask with roi_from_seed and reviewed like a manual click.
+    Nothing is accepted automatically."""
     min_dist = min_separation_frac * max(local_corr_image.shape)
     candidates = select_separated_pixels(local_corr_image, n_seeds, min_dist, descending=True)
     return [(r, c) for r, c in candidates if local_corr_image[r, c] >= min_corr]

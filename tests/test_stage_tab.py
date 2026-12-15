@@ -1,7 +1,7 @@
-"""Tests for StageTab's shared Apply/Commit skeleton, including the
-memmap-aware chunked-commit path -- exercised through a minimal
-concrete subclass (StageTab itself is abstract) rather than through any
-specific stage, since this logic is shared by all of them.
+"""Tests for StageTab's shared Apply/Commit logic, including the chunked
+commit for memmap input. StageTab is abstract and this logic is shared by
+every stage, so the tests use a minimal concrete subclass instead of a real
+stage.
 """
 
 import numpy as np
@@ -24,8 +24,8 @@ def qapp():
 
 
 class _DoubleTab(StageTab):
-    """Doubles every value -- simplest possible algorithm, just enough
-    to exercise Apply/Commit/chunked-Commit plumbing."""
+    """Doubles every value. The simplest algorithm that exercises the
+    Apply/Commit/chunked-Commit plumbing."""
 
     _stage_name = "Double"
     _result_key = "doubled"
@@ -98,7 +98,7 @@ def test_apply_previews_only_the_first_5000_frames_of_a_long_memmap(tmp_path):
 
     assert tab._pending_result["doubled"].shape[-1] == 5000
     assert np.array_equal(tab._pending_result["doubled"], mmap_movie[:, :, :5000] * 2)
-    # Apply's own preview stays bounded, but _input_movie (used by Commit) is the real, full movie
+    # Apply's preview stays bounded, but _input_movie (used by Commit) is the full movie
     assert tab._input_movie.shape[-1] == 12000
     assert is_memmap(tab._input_movie)
 
@@ -174,10 +174,10 @@ def test_chunked_commit_failure_shows_a_dialog_and_leaves_commit_retryable(tmp_p
 
 
 def test_build_panel_and_show_before_preview_are_overridable():
-    # A subclass whose main figure isn't a before/after image pair (e.g.
+    # A subclass whose main figure is not a before/after image pair (e.g.
     # Detrending's single trace plot) only needs to override
-    # _build_panel/_show_before_preview -- everything else (Apply/
-    # Commit/chunked-commit) keeps working unchanged.
+    # _build_panel/_show_before_preview. Apply, Commit and chunked commit
+    # keep working unchanged.
     class _PlotPanelTab(_DoubleTab):
         def _build_panel(self, before_title, after_title):
             widget = QWidget()
@@ -200,8 +200,8 @@ def test_build_panel_and_show_before_preview_are_overridable():
 
 
 def test_default_build_panel_and_show_before_preview_still_use_stage_panel():
-    # Every existing StageTab subclass relies on the default -- confirms
-    # the refactor didn't change default behavior.
+    # Every other StageTab subclass relies on the default StagePanel, so
+    # the default must still build one.
     state = AppState()
     movie = np.arange(2 * 2 * 6, dtype=float).reshape(2, 2, 6)
     state.load("movie.tif", movie)

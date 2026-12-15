@@ -19,8 +19,8 @@ def test_ljung_box_test_white_noise_passes():
 
 
 def test_ljung_box_test_strong_long_range_autocorrelation_fails():
-    # A slow sine wave has structure spanning many lags, well beyond
-    # any small number of excluded near-zero ones.
+    # A slow sine wave has autocorrelation at many lags, well beyond a few excluded small
+    # lags.
     n = 300
     trace = np.sin(np.linspace(0, 6 * np.pi, n)) + np.random.default_rng(1).standard_normal(n) * 0.05
     passed, alpha = ljung_box_test(trace, n_exclude=5)
@@ -29,13 +29,13 @@ def test_ljung_box_test_strong_long_range_autocorrelation_fails():
 
 
 def test_ljung_box_test_excluding_central_lags_passes_a_short_decay_only_trace():
-    # AR(1) with a fast decay (like a calcium indicator's own kinetics)
-    # only creates autocorrelation at the smallest few lags -- without
-    # exclusion that shows up as significant, but excluding those lags
-    # should reveal nothing structured beyond them.
+    # A first-order autoregressive (AR(1)) process with fast decay (like a calcium
+    # indicator's kinetics) has autocorrelation only at the smallest few lags. Without
+    # exclusion the test finds it significant. After excluding those lags, it should find
+    # no structure.
     rng = np.random.default_rng(2)
     n = 400
-    g = 0.3  # fast decay -> correlation dies off after ~1-2 lags
+    g = 0.3  # fast decay, so correlation vanishes after about 1-2 lags
     trace = rng.standard_normal(n)
     for t in range(1, n):
         trace[t] += g * trace[t - 1]
@@ -65,7 +65,7 @@ def test_ljung_box_test_movie_matches_per_pixel_single_trace_calls():
     movie = rng.standard_normal((height, width, n_frames))
     for t in range(1, n_frames):
         movie[:, :, t] += 0.5 * movie[:, :, t - 1]
-    movie[1, 2, :] = 3.0  # a constant pixel, exercised alongside real ones
+    movie[1, 2, :] = 3.0  # a constant pixel, tested alongside varying ones
 
     passed_map, alpha_map = ljung_box_test_movie(movie, n_exclude=2)
 

@@ -43,10 +43,9 @@ def test_median_projection_robust_to_outlier():
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32, np.float64])
 def test_median_projection_matches_plain_numpy_across_a_chunk_boundary(dtype):
-    # H well past _BLOCK_PIXELS so the chunked loop actually runs
-    # more than one block, and per numpy's own dtype rule (int/float32-
-    # under-float64 -> float64, float64 stays float64) the dtype must
-    # match too.
+    # H well past _BLOCK_PIXELS, so the chunked loop runs more than one
+    # block. The dtype must also match np.median's (float64 for integer
+    # input, the input dtype for float input).
     rng = np.random.default_rng(0)
     H = _BLOCK_PIXELS * 2 + 7
     movie = (rng.random((H, 3, 11)) * 200).astype(dtype)
@@ -71,10 +70,9 @@ def test_median_projection_volumetric_matches_plain_numpy_across_a_chunk_boundar
 
 
 def test_median_projection_peak_memory_stays_near_one_block_not_the_whole_movie():
-    # A large-enough H (many multiples of _BLOCK_PIXELS) that a
-    # whole-array np.median partition copy would dwarf one block's --
-    # confirms the chunking is actually bounding the transient, not
-    # just matching output by accident.
+    # H is many multiples of _BLOCK_PIXELS, so a whole-array np.median
+    # partition copy would be far larger than one block's. Checks that the
+    # chunking bounds the temporary memory, not only that outputs match.
     rng = np.random.default_rng(2)
     H, W, T = _BLOCK_PIXELS * 40, 8, 25
     movie = (rng.random((H, W, T)) * 200).astype(np.float32)
@@ -128,10 +126,10 @@ def test_fano_factor_projection_matches_plain_numpy_across_a_chunk_boundary():
 
 
 def test_variance_projection_peak_memory_stays_near_one_block_not_the_whole_movie():
-    # ndarray.var() builds a full centered `arr - mean` array before
-    # squaring/summing it -- unchunked, that's a second, float64-sized
-    # (often larger than the input) transient. Confirms chunking bounds
-    # it to one block instead.
+    # ndarray.var() builds a full centered `arr - mean` array before squaring
+    # and summing it. Unchunked, that is a second temporary array, often
+    # larger than the input (float64 for integer input). Checks that
+    # chunking bounds it to one block.
     rng = np.random.default_rng(9)
     H, W, T = _BLOCK_PIXELS * 40, 8, 25
     movie = (rng.random((H, W, T)) * 200).astype(np.float32)
@@ -146,26 +144,25 @@ def test_variance_projection_peak_memory_stays_near_one_block_not_the_whole_movi
 
 
 def test_fano_factor_projection_combine_step_avoids_extra_full_size_temporaries():
-    # A large enough (H, W) OUTPUT (not just a large movie) that
-    # `var / mean` + `np.where`'s two extra full-size temporaries would
-    # show up clearly -- confirms fano_factor_projection's in-place
-    # divide-into-var doesn't allocate them. H*W matters here, not T.
+    # The (H, W) OUTPUT is large (not only the movie), so the two extra
+    # full-size temporaries from `var / mean` + `np.where` would show up
+    # clearly. Checks that fano_factor_projection's in-place division into
+    # var does not allocate them. H*W matters here, not T.
     rng = np.random.default_rng(10)
     H, W, T = 4000, 4000, 3
     movie = (rng.random((H, W, T)) * 200).astype(np.float32)
-    one_output_array_bytes = H * W * 4  # movie is float32, so mean/var stay float32 (np.mean/np.var's own promotion rule)
+    one_output_array_bytes = H * W * 4  # float32 movie, so np.mean/np.var return float32
 
     tracemalloc.start()
     fano_factor_projection(movie)
     _current, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
 
-    # mean + var (both float32, (H, W)) must coexist to compute their
-    # ratio -- that's the necessary floor, plus a couple of small bool
-    # masks (~0.25x each) for the positive-mean selection -- measured
-    # ~2.5x with the in-place fix. A reintroduced `var / mean` +
-    # `np.where` would add two more full-size buffers (~2x more, ~4.5x
-    # total) -- clearly over this bound.
+    # mean and var (both float32, (H, W)) must coexist to compute their
+    # ratio. That floor plus a couple of small bool masks (~0.25x each) for
+    # selecting positive-mean pixels measured ~2.5x. `var / mean` +
+    # `np.where` would add two more full-size buffers (~4.5x total), well
+    # over this bound.
     assert peak < one_output_array_bytes * 3.5
 
 
@@ -217,8 +214,8 @@ def test_mode_projection_robust_to_a_single_outlier():
 
 
 def test_mode_projection_finds_the_denser_cluster():
-    # Densely clustered around 0, one sparse outlier group around 50 --
-    # the mode should land in the dense cluster, unlike the mean.
+    # A dense cluster around 0 and a sparse outlier group around 50. The
+    # mode should land in the dense cluster, unlike the mean.
     rng = np.random.default_rng(5)
     cluster = rng.normal(0, 0.1, size=17)
     outliers = np.array([50.0, 51.0, 52.0])
@@ -273,10 +270,10 @@ def test_local_correlation_native_matches_numpy_fallback(monkeypatch):
 
 
 def test_volumetric_projections_reduce_over_time_not_space():
-    # (T, L, W, D): a voxel whose value ramps over time, everything else
-    # constant. Reducing over time must give an (L, W, D) volume where
-    # only that voxel differs -- reducing over a space axis (the bug this
-    # guards against) would smear it across a whole row/column.
+    # (T, L, W, D): one voxel ramps over time and everything else is
+    # constant. Reducing over time must give an (L, W, D) volume where only
+    # that voxel differs. Reducing over a space axis (the bug this guards
+    # against) would spread it across a whole row/column.
     T, L, W, D = 8, 3, 4, 2
     vol = np.zeros((T, L, W, D))
     vol[:, 1, 2, 0] = np.arange(T)

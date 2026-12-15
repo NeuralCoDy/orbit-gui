@@ -84,16 +84,15 @@ def _best_trace_correlation(masks, traces, true_center, true_trace, radius=5):
 
 
 def test_cnmf_e_source_extraction_outperforms_plain_cnmf_under_ring_structured_background():
-    # Without a test like this, CNMF-E could be plumbing-correct but
-    # algorithmically inert (e.g. silently equivalent to plain CNMF) --
-    # this is what actually validates the ring-model background helps.
+    # Without this test, CNMF-E could run correctly but have no effect (e.g. behave exactly
+    # like plain CNMF). This test checks that the ring-model background improves the result.
     height, width, n_frames = 40, 40, 200
     rng = np.random.default_rng(1)
     true_trace = _calcium_trace(n_frames, rng, rate=0.04, amp=5.0)
     movie = rng.standard_normal((height, width, n_frames)).astype(np.float64) * 0.05 + 1.0
     movie[18:23, 18:23, :] += true_trace
 
-    # Several spatially-localized (NOT global-rank-1) background sources.
+    # Several spatially localized background sources (not one global rank-1 field).
     n_sources = 6
     yy, xx = np.mgrid[0:height, 0:width]
     rng_bg = np.random.default_rng(2)
@@ -130,21 +129,17 @@ def test_patch_cnmf_e_source_extraction_finds_cells_in_separate_patches():
     assert len(result.masks) == len(result.traces) == len(result.spike_traces)
     for cy, cx in centers:
         dists = [np.hypot(*(np.argwhere(mask).mean(axis=0) - (cy, cx))) for mask in result.masks if mask.any()]
-        # A looser tolerance than plain CNMF's equivalent patch test:
-        # the ring model's own spatial downsampling adds some centroid
-        # imprecision on top of ordinary spatial-update noise.
+        # Looser tolerance than plain CNMF's patch test, because the ring model's spatial
+        # downsampling adds centroid error on top of ordinary spatial-update noise.
         assert min(dists) < 8
 
 
 def test_patch_cnmf_e_source_extraction_merges_a_component_straddling_a_patch_boundary():
-    # n_components_per_patch=1, matching this scene's single true cell:
-    # unlike plain CNMF's greedy_roi_init (which always seeds exactly N
-    # components regardless of whether real signal remains), CNMF-E's
-    # corr*PNR seeding only returns candidates that clear min_corr/
-    # min_pnr -- requesting more candidates than there are real cells
-    # risks picking up spurious noise-based seeds elsewhere in a patch,
-    # which is a real (and separately meaningful) algorithmic property,
-    # not what this test is about.
+    # n_components_per_patch=1 matches this scene's single true cell. Plain CNMF's
+    # greedy_roi_init always seeds exactly N components. CNMF-E's correlation*PNR seeding
+    # instead returns only candidates above min_corr and min_pnr, so asking for more
+    # candidates than real cells can pick up spurious seeds from noise elsewhere in a
+    # patch. That behavior is real but not what this test checks.
     movie = _synthetic_multi_cell_1p_movie(90, 60, [(45, 30)], radius=6.0)
 
     result = patch_cnmf_e_source_extraction(

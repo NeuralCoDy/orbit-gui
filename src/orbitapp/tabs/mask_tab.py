@@ -1,20 +1,17 @@
-"""Mask tab: zeroes out background/uninformative pixels via a
-thresholded binary mask (orbit.masking) -- several methods (Triangle,
-Otsu, Manual threshold, Percentile), each fit into this app's own
-Apply-produces-a-candidate / Commit-makes-it-active StageTab pattern
-(see that module's docstring), plus "Clear Mask" (an all-True, no-op
-mask, replicating pyGraFT's own "Mask" tab default) rather than
-graftapp's more immediate apply-on-click model.
+"""Mask tab: zeroes out background pixels with a binary mask from a
+threshold on the mean image (orbit.masking). Methods are Triangle, Otsu,
+Manual threshold and Percentile. "Clear Mask" applies an all-True mask that
+changes nothing, matching pyGraFT's "Mask" tab default. Unlike graftapp,
+which applies a mask as soon as it is clicked, every method here follows the
+StageTab Apply/Commit pattern (see stage_tab.py).
 
-The selected method's parameters (if any) live in the Parameters...
-popup, same convention as Denoising/Motion Correction/Source
-Extraction's own per-method parameter groups. "Clear Mask" stays its
-own always-present button rather than a Method option: it's trivial and
-instant, so it runs synchronously rather than through a background
-worker, but still produces a candidate that goes through the same
-_on_finished/preview-before-commit review as every other method here --
-clearing a mask is still an explicit, reviewable pipeline step, not a
-silent reset.
+The selected method's parameters (if any) are in the Parameters... popup,
+grouped per method as in the Denoising, Motion Correction and Source
+Extraction tabs. "Clear Mask" is a separate button rather than a Method
+option. It is instant, so it runs synchronously instead of in a background
+worker. It still produces a candidate that goes through _on_finished and
+must be committed, so clearing a mask is an explicit pipeline step rather
+than a silent reset.
 """
 
 from __future__ import annotations
@@ -43,15 +40,16 @@ _METHODS = (
 )
 _METHOD_KEYS = dict(_METHODS)
 _METHOD_LABELS = {key: label for label, key in _METHODS}
-# Methods with tunable parameters -- shown/hidden in the Parameters
-# dialog together, same "group per method" convention as DenoisingTab.
+# Methods with tunable parameters. Each is a group of rows in the
+# Parameters dialog, shown only when that method is selected (as in
+# DenoisingTab).
 _PARAM_GROUPS = ("manual", "percentile")
 
 
 def _mask_kwargs(action: str, params: dict) -> dict:
-    """The subset of a fingerprint dict this method actually needs,
-    stripped of the "action" key itself -- shared by every call site
-    below so a new parametrized method only needs a new key here."""
+    """The keyword arguments compute_mask needs for this method, taken from
+    a fingerprint dict (without the "action" key). Shared by every call site
+    below, so a new method with parameters only needs a new entry here."""
     if action == "manual":
         return {"threshold": params["threshold"]}
     if action == "percentile":
@@ -60,8 +58,8 @@ def _mask_kwargs(action: str, params: dict) -> dict:
 
 
 def _run_and_assess(movie: np.ndarray, action: str, **kwargs) -> dict:
-    """Runs off the GUI thread for every Method (called directly,
-    synchronously, for the trivial "clear" path)."""
+    """Computes and applies the mask. Runs off the GUI thread for every
+    Method, but is called synchronously for "clear"."""
     if action == "clear":
         mask = np.ones(movie.shape[:2], dtype=bool)
     else:
@@ -72,21 +70,20 @@ def _run_and_assess(movie: np.ndarray, action: str, **kwargs) -> dict:
 
 
 def _run_and_assess_3d(movie: np.ndarray, action: str, **kwargs) -> dict:
-    """Volumetric (T, L, W, D) counterpart of _run_and_assess. Every
-    orbit.masking method needs no volumetric variant of its own (none do
-    shape-specific unpacking, so they already work unchanged on a
-    genuine 3D (L, W, D) mean-projection); only apply_mask (T-last)
-    needed a T-first sibling."""
+    """Volumetric (T, L, W, D) counterpart of _run_and_assess. compute_mask
+    works unchanged on the 3D (L, W, D) mean image because no method unpacks
+    a specific shape. Only apply_mask (time last) needed a time-first
+    variant, apply_mask_3d."""
     if action == "clear":
         mask = np.ones(movie.shape[1:], dtype=bool)
     else:
-        # See _run_and_assess -- same no-copy accumulation, axis 0 here.
+        # Same no-copy float64 accumulation as _run_and_assess, over axis 0.
         mask = compute_mask(movie.mean(axis=0, dtype=np.float64), action, **kwargs)
     masked = apply_mask_3d(movie, mask)
     return {
-        "masked": depth_project(masked),  # (L, W, T) -- for display only
-        "masked_3d": masked,  # (T, L, W, D) -- the real array, for Commit
-        "mask": mask,  # (L, W, D) bool -- persisted to state.mask on commit
+        "masked": depth_project(masked),  # (L, W, T) max over depth, for display only
+        "masked_3d": masked,  # (T, L, W, D) full array, for Commit
+        "mask": mask,  # (L, W, D) bool, stored in state.mask on commit
         "fraction_kept": float(mask.mean()),
     }
 
@@ -133,8 +130,8 @@ class MaskTab(StageTab):
         self.panel.add_metric_widget(self.metrics_label)
 
     def _update_visible_params(self, label: str) -> None:
-        """Only the fields relevant to the selected method are shown in
-        the Parameters popup -- Triangle/Otsu have none of their own."""
+        """Shows only the selected method's fields in the Parameters popup.
+        Triangle and Otsu have none."""
         method = _METHOD_KEYS[label]
         self.params_dialog.show_only_group(method)
 
@@ -154,9 +151,8 @@ class MaskTab(StageTab):
         self._on_finished(result)
 
     def _current_fingerprint(self) -> dict:
-        # "clear" goes through _on_clear_clicked instead, which sets
-        # _pending_fingerprint/_pending_params directly rather than via
-        # this method.
+        # "clear" does not come through here. _on_clear_clicked sets
+        # _pending_fingerprint and _pending_params directly.
         action = _METHOD_KEYS[self.method_combo.currentText()]
         params = dict(action=action)
         if action == "manual":
@@ -167,7 +163,7 @@ class MaskTab(StageTab):
 
     def restore_params(self, params: dict) -> None:
         action = params.get("action", "triangle")
-        if action == "auto":  # legacy saved-session value, from before multiple methods existed
+        if action == "auto":  # value in sessions saved before there were several methods
             action = "triangle"
         if action in _METHOD_LABELS:
             self.method_combo.setCurrentText(_METHOD_LABELS[action])
@@ -180,11 +176,10 @@ class MaskTab(StageTab):
         return dict(fraction_kept=result["fraction_kept"])
 
     def _finish_commit(self, data: np.ndarray) -> None:
-        # AppState.mask is the only place the boolean mask itself survives
-        # past this tab -- committing here only ever replaces the active
-        # movie with the already-masked one, so anything downstream that
-        # needs to know WHICH pixels were kept (e.g. GraFT on volumetric
-        # data) has to read it from here.
+        # The commit replaces the active movie with the masked one, so
+        # AppState.mask is the only place the boolean mask itself is kept.
+        # Downstream stages that need to know which pixels were kept (e.g.
+        # GraFT on volumetric data) read it from there.
         self.state.mask = self._pending_result["mask"]
         super()._finish_commit(data)
 
@@ -198,11 +193,10 @@ class MaskTab(StageTab):
         )
 
     def _chunked_commit(self, source: np.ndarray, output_path: Path) -> np.ndarray:
-        # The mask is fit once from the same <=5000-frame preview Apply
-        # (or Clear Mask) already used, then applied as a fixed
-        # per-pixel gate to every chunk of the full movie -- same
-        # "fit on the preview sample" approximation normalization_tab.py
-        # uses for its own baselines.
+        # The mask is computed once from the same preview (at most 5000
+        # frames) that Apply used, then applied as a fixed per-pixel mask to
+        # every chunk of the full movie. normalization_tab.py fits its
+        # baselines on the preview in the same way.
         action = self._pending_params.get("action", "triangle")
         if action == "clear":
             mask = np.ones(source.shape[:2], dtype=bool)
@@ -238,9 +232,9 @@ class MaskTab(StageTab):
 
     # -- Volumetric (state.volumetric) path -----------------------------
     #
-    # Same branching pattern as MotionCorrectionTab/DenoisingTab: each
-    # entry point checks self.state.volumetric first, falling through to
-    # the unmodified 2D behavior above when it's off.
+    # StageTab dispatches Apply, Commit and data loading to these methods
+    # when state.volumetric is on. Clear Mask is this tab's own button, so
+    # _on_clear_clicked checks state.volumetric itself.
 
     def _on_clear_clicked_volumetric(self) -> None:
         movie = self.state.active_data()
@@ -269,7 +263,7 @@ class MaskTab(StageTab):
             mask = np.ones(source.shape[1:], dtype=bool)
         else:
             preview = preview_slice_volumetric(source)
-            # See _chunked_commit -- same no-copy accumulation, axis 0 here.
+            # Same no-copy float64 accumulation as _chunked_commit, over axis 0.
             mask = compute_mask(
                 preview.mean(axis=0, dtype=np.float64), action, **_mask_kwargs(action, self._pending_params)
             )

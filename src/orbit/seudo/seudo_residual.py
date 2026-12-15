@@ -1,21 +1,20 @@
 """The "SEUDO residual" auto-classification criterion, ported from the
-`seudo` package's seudo_residual.py: for each transient, fit its spatial
-shape (a single image, not a full movie) two ways, restricted to the
-cell's own SEUDO window (same profile/blob-basis setup as estimate.py,
-solved once per transient instead of once per movie frame):
+`seudo` package's seudo_residual.py. Each transient's spatial shape (one
+image) is fit two ways in the cell's SEUDO window, using the same setup and
+solve as estimate.py (so it agrees with "Run SEUDO"):
 
-    coef_lsq   -- plain least squares against known (overlapping) profiles
-    coef_seudo -- the nonneg weighted-L1 sparse fit, which can divert
-                  amplitude into the unmodeled "blob" basis instead of
-                  this cell's profile
+    coef_lsq   plain least squares against the known profiles in the window
+    coef_seudo the nonnegative weighted-L1 sparse fit, which can move
+               amplitude from this cell's profile into the "blob" basis
+               for unmodeled sources
 
     fraction = (coef_lsq - coef_seudo) / coef_lsq
 
-A real transient, well explained by this cell's own profile, should
-barely move between the two fits (fraction near 0); contamination pulls
-coef_seudo well below coef_lsq (fraction near 1). Reuses estimate.py's
-per-cell window setup and single-fit solve directly, so this always
-agrees with what "Run SEUDO" itself would compute.
+coef_seudo is the fit_x returned by estimate._solve_one_frame_cell, which
+is set to zero when the least-squares fit has the lower cost. A transient
+that least squares explains better than the sparse fit therefore gets
+fraction 1. auto_classify.py labels fractions at or above its threshold
+as true.
 """
 
 from __future__ import annotations
@@ -33,7 +32,7 @@ SEUDO_RESIDUAL_DEFAULTS = dict(
 
 def compute_seudo_residual_fractions(se, cell_id: int, ti: dict, **seudo_kwargs) -> np.ndarray:
     """(coef_lsq - coef_seudo) / coef_lsq for each of cell_id's transients
-    in ti (a transient_info entry). NaN where coef_lsq is ~0."""
+    in ti (a transient_info entry). NaN where coef_lsq is exactly 0."""
     params = dict(SEUDO_RESIDUAL_DEFAULTS)
     params.update(seudo_kwargs)
 
@@ -50,7 +49,7 @@ def compute_seudo_residual_fractions(se, cell_id: int, ti: dict, **seudo_kwargs)
     idx = setup["cell_index_within"]
 
     fractions = np.full(n_trans, np.nan)
-    l0 = 1.0  # same operator (setup) every transient -- see _solve_one_frame_cell's own l0/L docstring
+    l0 = 1.0  # same operator for every transient, so pass L along (see _solve_one_frame_cell)
     for tt in range(n_trans):
         this_frame = ti["shapes"][:, :, tt].reshape(-1)
         tc_lsq_frame, _fit_fancy, fit_x, _lsq_cost, _bob_cost, l0 = _solve_one_frame_cell(

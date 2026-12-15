@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Builds the optional native (C++) accelerator extension for orbit.
-# Not required for orbit to work -- local_correlation_projection and
-# mode_projection fall back to their pure-Python/numpy implementations
-# if this hasn't been built.
+# Not required for orbit to work. Every function that uses it
+# (local_correlation_projection, mode_projection, CNMF's OASIS deconvolution
+# and the Ljung-Box statistic) falls back to pure Python/numpy if this has
+# not been built.
 #
 # Requires: a C++14 compiler (g++/clang++) and `pip install pybind11`.
 set -euo pipefail

@@ -1,8 +1,8 @@
-"""End-to-end verification of the memmap pipeline: Load (mmap=True) ->
-Motion Correction -> Denoising -> Normalization -> Source Extraction,
-each stage's Commit chaining into the next as a FITS-backed memmap,
-exactly the workflow a user would drive through the GUI for a movie too
-large to hold fully in RAM.
+"""End-to-end test of the memmap pipeline: Load (mmap=True) -> Motion
+Correction -> Denoising -> Normalization -> Source Extraction. Each stage's
+Commit writes a FITS-backed memmap (a disk-backed array) that the next stage
+reads. This is the workflow a user runs in the GUI for a movie too large to
+hold in RAM.
 """
 
 import numpy as np
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from orbitapp.app import MainWindow  # noqa: E402
 from orbitapp.io import is_memmap  # noqa: E402
 
-_HEIGHT, _WIDTH, _N_FRAMES = 40, 40, 6000  # > 5000, so the preview cap is genuinely exercised
+_HEIGHT, _WIDTH, _N_FRAMES = 40, 40, 6000  # > 5000, so the 5000-frame preview cap applies
 
 
 @pytest.fixture(scope="module", autouse=True)

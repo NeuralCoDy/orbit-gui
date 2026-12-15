@@ -1,26 +1,20 @@
-"""Loading for volumetric (time x length x width x depth) movies -- a
-totally separate code path from orbitapp.io's (H, W, T) 2D+time movie
-loader, used only when the Load tab's "Volumetric" toggle is on (see
-AppState.volumetric). Reuses established, already-tested pieces where
-they apply directly (orbitapp.fits_io.open_fits_memmap for the memmap
-case, orbitapp.io.is_memmap to detect it) rather than duplicating them,
-but is otherwise independent: nothing here is imported by, or changes
-the behavior of, the existing 2D pipeline.
+"""Loading for volumetric (time x length x width x depth) movies, separate
+from orbitapp.io's (H, W, T) loader and used when the Load tab's
+"Volumetric" toggle is on (see AppState.volumetric). It reuses
+orbitapp.fits_io.open_fits_memmap for memory mapping and orbitapp.io.is_memmap
+to detect it, and does not change the 2D loading path.
 
-Two source formats, both producing a (T, L, W, D) array:
+Two source formats, both giving a (T, L, W, D) array:
 
-load_volumetric_movie -- a single 4D FITS file already shaped that way.
-Astropy's own read/write already undoes FITS's axis-order-reversed-vs-
-numpy convention (confirmed empirically: round-tripping a (T, L, W, D)
-array through fits.PrimaryHDU/fits.open gives back that exact shape,
-not reversed), so no manual axis handling is needed here.
+load_volumetric_movie: a single 4D FITS file with that shape. astropy
+already converts between FITS's reversed axis order and numpy's (a
+(T, L, W, D) array written with fits.PrimaryHDU reads back with the same
+shape), so no axis handling is needed.
 
-load_volumetric_tiff_folder -- a folder of TIFF files, for data that
-isn't already packaged as one 4D FITS file. A folder alone is
-ambiguous about where one volume ends and the next begins (unlike a
-single FITS file's own header), so the caller must resolve that first
--- see the ``mode`` argument (orbitapp.widgets.volumetric_load_dialog
-is the popup that asks the user).
+load_volumetric_tiff_folder: a folder of TIFF files. A folder does not
+say where one volume ends and the next begins, so the caller chooses with
+the ``mode`` argument (orbitapp.widgets.volumetric_load_dialog asks the
+user).
 """
 
 from __future__ import annotations
@@ -42,18 +36,17 @@ INTERLEAVED = "interleaved"
 def preview_slice_volumetric(
     movie: np.ndarray, max_frames: int = 5000, max_voxels: int | None = None
 ) -> np.ndarray:
-    """The leading timepoints of a (T, L, W, D) ``movie`` -- same purpose
-    as orbitapp.io.preview_slice (a cheap view, no copy) but capped on
-    axis 0, not axis -1 (volumetric movies put time first).
+    """The leading timepoints of a (T, L, W, D) ``movie`` as a view (no
+    copy), like orbitapp.io.preview_slice but cut along axis 0, since
+    volumetric movies put time first.
 
-    ``max_frames`` only trims a disk-backed movie, matching preview_slice.
-    ``max_voxels``, if given, additionally trims *any* movie (memmap or
-    in-RAM) so the preview stays under that many voxels total -- a
-    per-timepoint cap is meaningless for a wide volume, where even a
-    handful of (L, W, D) timepoints is many GB once converted to float
-    for registration. Callers that run heavy per-voxel compute on the
-    preview (the stage tabs' Apply) pass this; display-only callers
-    don't."""
+    ``max_frames`` only trims a disk-backed movie, as in preview_slice.
+    ``max_voxels``, if given, also trims any movie (memmap or in RAM) to at
+    most that many voxels, keeping at least one timepoint. A frame count
+    alone is not enough for a large volume, where a few (L, W, D)
+    timepoints take many GB once converted to float for registration.
+    Callers that run per-voxel computation on the preview (the stage tabs'
+    Apply) pass it; display-only callers do not."""
     T = movie.shape[0]
     limit = T
     if is_memmap(movie) and T > max_frames:
@@ -65,17 +58,13 @@ def preview_slice_volumetric(
 
 
 def load_volumetric_movie(path: str | Path, mmap: bool = False) -> np.ndarray:
-    """Loads a 4D (T, L, W, D) volumetric movie from a FITS file.
+    """Load a 4D (T, L, W, D) volumetric movie from a FITS file.
 
-    ``mmap=True`` keeps it disk-backed (reusing
-    orbitapp.fits_io.open_fits_memmap, which already works for any
-    standard single-HDU FITS file, not just ones this app wrote itself)
-    -- falls back to a full in-RAM load with a warning if the file's
-    dtype can't be memory-mapped (FITS has no native unsigned-integer
-    representation; astropy adds a BZERO/BSCALE header offset for those,
-    which then makes astropy itself refuse a plain memmap read -- see
-    fits_io.py's own docstring for the same limitation on the write
-    side).
+    ``mmap=True`` keeps it disk-backed through
+    orbitapp.fits_io.open_fits_memmap. If astropy refuses to memory-map the
+    file (a ValueError, e.g. for unsigned-integer data stored with a
+    BZERO/BSCALE offset; see fits_io.py), it is loaded into RAM with a
+    warning.
     """
     path = Path(path)
     if mmap:
@@ -104,24 +93,23 @@ def load_volumetric_tiff_folder(
     path: str | Path, mode: str, depth: int | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
 ) -> np.ndarray:
-    """Loads every TIFF file in ``path`` (sorted by name) as a (T, L, W,
-    D) volumetric movie. ``mode`` resolves the file-vs-volume ambiguity
-    a folder has that a single 4D FITS file doesn't:
+    """Load every TIFF file in ``path`` (.tif files sorted by name, then
+    .tiff files) as a (T, L, W, D) volumetric movie. ``mode`` sets how
+    files map to volumes:
 
-    ``ONE_VOLUME_PER_STACK``: each file IS one full volume at one time
-    point -- T is the number of files, and (L, W, D) come directly from
-    each file's own multi-page stack shape (every file must share the
-    same shape; a single-page file is treated as a 1-slice volume).
+    ``ONE_VOLUME_PER_STACK``: each file is one volume at one time point.
+    T is the number of files. Each file's pages are the D slices of shape
+    (L, W). Every file must have the same shape; a single-page file is a
+    1-slice volume.
 
-    ``INTERLEAVED``: every page across every file, in file-then-page
-    order, is one continuous stream of 2D slices -- every ``depth``
-    consecutive slices become one volume, so ``depth`` is required and
-    the total slice count must be an exact multiple of it.
+    ``INTERLEAVED``: all pages of all files, in file then page order, form
+    one sequence of 2D slices, and every ``depth`` consecutive slices
+    make one volume. ``depth`` is required and must divide the total slice
+    count.
 
-    Reading is dominated by per-file TIFF decompression (tens of
-    seconds a file on a large, heavily-compressed stack), done one file
-    at a time -- ``progress_callback``, if given, is called
-    ``(files_read, total_files)`` after each file.
+    Most of the time goes to TIFF decompression (tens of seconds per file
+    for a large compressed stack), one file at a time. ``progress_callback``,
+    if given, is called as ``(files_read, total_files)`` after each file.
     """
     import tifffile
 

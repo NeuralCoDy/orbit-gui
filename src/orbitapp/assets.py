@@ -1,6 +1,5 @@
-"""Shared asset paths (logo, ...) for the splash screen and header
-branding -- one place to resolve the packaged img/ dir so both call
-sites agree, rather than each re-deriving the path.
+"""Logo loading for the splash screen and the header, so both resolve the
+packaged img/ directory the same way.
 """
 
 from __future__ import annotations
@@ -10,28 +9,23 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPainter, QPixmap
 
-# Packaged alongside this module (src/orbitapp/img/) rather than a
-# repo-root-relative imgs/ -- a path outside src/ is invisible to an
-# actual `pip install orbit-gui` (only present in a dev/editable
-# checkout), so the splash/logo silently vanished on any real install.
+# Packaged next to this module (src/orbitapp/img/). A path outside src/ is
+# missing from a regular `pip install orbit-gui` (it exists only in an
+# editable checkout), so the logo would not appear.
 LOGO_PATH = Path(__file__).resolve().parent / "img" / "orbitlogoclean.png"
 
 
 def load_logo(height_px: int) -> QPixmap:
-    """The full logo image (background transparent, per the source PNG),
-    scaled to ``height_px`` tall -- shared by the splash screen and the
-    header's corner branding so both agree on how the image is loaded/
-    scaled. Fine as-is in the header, which already sits on the dark
-    theme's black background; see load_logo_on_black for the splash
-    screen, which needs its own opaque backdrop."""
+    """The logo (transparent background, as in the source PNG) scaled to
+    ``height_px`` tall. Used as-is in the header, which sits on the dark
+    theme's black background. The splash screen uses load_logo_on_black."""
     return QPixmap(str(LOGO_PATH)).scaledToHeight(height_px, Qt.TransformationMode.SmoothTransformation)
 
 
 def load_logo_on_black(height_px: int) -> QPixmap:
-    """The logo composited onto an opaque black background, sized to
-    exactly fit the (scaled) logo -- for the splash screen, whose own
-    widget background would otherwise show through the logo's
-    transparent areas instead of black."""
+    """The logo drawn on an opaque black background of the same size, for
+    the splash screen. Otherwise the splash widget's background would show
+    through the logo's transparent areas."""
     logo = load_logo(height_px)
     canvas = QPixmap(logo.size())
     canvas.fill(Qt.GlobalColor.black)

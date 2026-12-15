@@ -1,8 +1,8 @@
-"""Dark theme: black background, light-blue text and UI chrome --
-applied globally via QApplication.setStyleSheet, plus pyqtgraph's own
-config (pyqtgraph draws its own canvas and doesn't follow Qt
-stylesheets, so its background/foreground need setting separately,
-before any pg widget is constructed).
+"""Dark theme: black background with text and UI borders in the accent color
+(light blue by default). Applied with QApplication.setStyleSheet and with
+pyqtgraph's config options. pyqtgraph draws its own canvas and ignores Qt
+stylesheets, so its colors must be set separately, before any pyqtgraph
+widget is built.
 """
 
 from __future__ import annotations
@@ -13,30 +13,27 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 BACKGROUND = "#000000"
 PANEL_BACKGROUND = "#0d0d0d"
-ACCENT = "#61afef"  # current selection -- mutable at runtime, see set_accent_color; default is "T-GECO1 blue" below
-WARNING = "#e5a94e"  # amber -- non-blocking inline warnings (e.g. a poorly-matched method/modality pairing)
+ACCENT = "#61afef"  # current accent color, changed at runtime by set_accent_color; default "T-GECO1 blue"
+WARNING = "#e5a94e"  # amber, for inline warnings (e.g. a method poorly suited to the data modality)
 
 
 def _muted_color(color: str) -> str:
-    """Same hue as ``color``, darker and less saturated -- for "grayed
-    out" disabled UI (see DISABLED below). Derived rather than a fixed
-    independent hex so DISABLED shifts hue family along with ACCENT
-    instead of staying a fixed blue-gray regardless of the chosen
-    color. The 0.8/0.47 factors were reverse-engineered from this
-    theme's original hand-picked pair (ACCENT "#61afef" -> DISABLED
-    "#3a5a70") and reproduce it almost exactly (#3b5870)."""
+    """Same hue as ``color`` with HSV saturation times 0.8 and value times
+    0.47, for grayed-out disabled UI (see DISABLED). Deriving it from ACCENT
+    keeps the disabled color in the same hue as the chosen accent. The
+    factors reproduce the theme's original hand-picked pair (ACCENT
+    "#61afef" gives #3b5870, close to the original "#3a5a70")."""
     qcolor = QColor(color)
     hue, saturation, value, alpha = qcolor.getHsvF()
     muted = QColor.fromHsvF(hue, max(0.0, min(1.0, saturation * 0.8)), max(0.0, min(1.0, value * 0.47)), alpha)
     return muted.name()
 
 
-DISABLED = _muted_color(ACCENT)  # mutable at runtime -- see set_accent_color
+DISABLED = _muted_color(ACCENT)  # changed at runtime by set_accent_color
 
-# (key, display label, hex) -- the Options panel's text/line color picker
-# (widgets/options_dialog.py) shows one color-swatched checkbox per
-# entry, in this order; "T-GECO1 blue" is this theme's original default
-# (matches the ACCENT value above).
+# (key, display label, hex). The Options panel's color picker
+# (widgets/options_dialog.py) shows one checkbox with a color swatch per
+# entry, in this order. "T-GECO1 blue" is the default ACCENT above.
 ACCENT_COLORS = (
     ("t_geco1_blue", "T-GECO1 blue", "#61afef"),
     ("gfp_green", "GFP green", "#3ddc71"),
@@ -46,9 +43,9 @@ ACCENT_COLORS = (
 
 
 def _build_stylesheet() -> str:
-    """Rebuilt (rather than a module-level constant) so it always
-    reflects the CURRENT ACCENT -- called both by apply_dark_theme and
-    by set_accent_color, whenever ACCENT changes."""
+    """The app stylesheet for the current ACCENT and DISABLED. Built on each
+    call (by apply_dark_theme and set_accent_color) because ACCENT can
+    change."""
     return f"""
 QWidget {{
     background-color: {BACKGROUND};
@@ -150,50 +147,41 @@ QCheckBox::indicator:disabled {{
 """
 
 
-_base_font_point_size: int | None = None  # captured once in apply_dark_theme -- see set_font_size_scale
+_base_font_point_size: int | None = None  # set once in apply_dark_theme; see set_font_size_scale
 
 
 def add_legend(plot: pg.PlotWidget, **kwargs) -> pg.LegendItem:
-    """plot.addLegend() with this theme's own colors -- pyqtgraph's own
-    legend defaults (a near-black, low-contrast box) are easy to miss
-    against this app's black background otherwise. Every plot with more
-    than one named line should call this instead of addLegend() directly
-    (see qc_panel.py, motion_correction_tab.py, roi_review_panel.py,
-    normalization_tab.py). Reads ACCENT/PANEL_BACKGROUND at call time
-    (not import time), so a plot legended after set_accent_color already
-    picks up the current color with no extra work."""
+    """plot.addLegend() with this theme's colors. pyqtgraph's default legend
+    (a near-black, low-contrast box) is hard to see on the black background.
+    Plots with more than one named line should call this instead of
+    addLegend() (e.g. motion_correction_tab.py, detrending_tab.py,
+    roi_review_panel.py). ACCENT is read at call time, so a legend added
+    after set_accent_color uses the current color."""
     return plot.addLegend(
         labelTextColor=ACCENT, brush=pg.mkBrush(PANEL_BACKGROUND), pen=pg.mkPen(ACCENT), **kwargs
     )
 
 
 def apply_dark_theme(app: QApplication) -> None:
-    """Applies the dark theme app-wide -- call once, before any widgets
-    (especially pyqtgraph ones) are constructed."""
+    """Apply the dark theme app-wide. Call once, before any widgets
+    (especially pyqtgraph ones) are built."""
     global _base_font_point_size
     _base_font_point_size = app.font().pointSize()
     if _base_font_point_size <= 0:
-        _base_font_point_size = 10  # platform reports pixel size instead of point size -- a sane fallback
+        _base_font_point_size = 10  # the platform reports a pixel size, not a point size, so use a default
     app.setStyleSheet(_build_stylesheet())
     pg.setConfigOption("background", BACKGROUND)
     pg.setConfigOption("foreground", ACCENT)
 
 
 def _reachable_widgets(app: QApplication, widget_type: type) -> list:
-    """Every widget of ``widget_type`` reachable from a CURRENT top-level
-    window, rather than app.allWidgets() -- which returns literally
-    every QWidget instance the process has ever constructed and not yet
-    garbage-collected, including widgets with no live window ancestor
-    (e.g. a test's throwaway pg.PlotWidget()). That distinction is
-    mostly academic in a normal running GUI session (whose widget count
-    stays bounded by what's actually on screen), but it matters a lot
-    in a long test suite: confirmed empirically that after enough
-    GUI-heavy tests accumulate in one process, app.allWidgets() can
-    return tens of thousands of stale objects, making a naive walk over
-    it (as set_font_size_scale/set_accent_color used to do) take seconds
-    to minutes per call -- topLevelWidgets()+findChildren() instead
-    stays proportional to what's actually reachable, regardless of how
-    much unreferenced debris a long-lived process has piled up."""
+    """Every widget of ``widget_type`` in a current top-level window or its
+    children. app.allWidgets() instead returns every QWidget not yet
+    garbage-collected, including ones with no window (e.g. a test's
+    throwaway pg.PlotWidget()). In a long test run it returned tens of
+    thousands of stale widgets, and walking them took seconds to minutes
+    per call. topLevelWidgets() plus findChildren() only visits widgets
+    that are actually in a window."""
     seen: set[int] = set()
     result = []
     for top in app.topLevelWidgets():
@@ -208,24 +196,19 @@ def _reachable_widgets(app: QApplication, widget_type: type) -> list:
 
 
 def set_font_size_scale(app: QApplication, scale: float) -> None:
-    """Sets the app-wide font size to ``scale`` times the original base
-    size (captured once in apply_dark_theme) -- always relative to the
-    true original, not cumulative across repeated calls, so moving the
-    Options panel's text-size slider back and forth stays exact.
+    """Set the app-wide font point size to ``scale`` times the base size
+    recorded in apply_dark_theme. The scale is always relative to that base,
+    not to the previous call, so moving the Options panel's text-size slider
+    back and forth returns to the same sizes.
 
-    QApplication.setFont() alone only changes the *default* font new
-    widgets pick up -- with this app's QSS stylesheet active, already-
-    constructed widgets don't reliably re-derive their own font from a
-    later app-level change (confirmed empirically: an existing QLabel's
-    font stayed put after setFont() while a freshly-created one picked up
-    the new size immediately). Explicitly re-applying to every live
-    widget makes an already-open GUI actually update, not just whatever
-    gets built after this call.
+    QApplication.setFont() only sets the default font for new widgets. With
+    the app's stylesheet active, existing widgets did not pick up the change
+    (an existing QLabel kept its size while a new one used the new size), so
+    the font is also set on every widget in a window.
 
-    A few header elements (the title, pipeline-diagram arrows) have their
-    own explicit, deliberately-larger fonts and need their own refresh on
-    top of this -- see HeaderBar._on_font_scale_changed, which calls this
-    first and then re-derives those from the new base."""
+    A few header elements (the title and pipeline-diagram arrows) use
+    larger fonts of their own. HeaderBar._on_font_scale_changed calls this
+    function and then updates those from the new base."""
     base = _base_font_point_size if _base_font_point_size is not None else 10
     font = app.font()
     font.setPointSize(max(1, round(base * scale)))
@@ -235,52 +218,36 @@ def set_font_size_scale(app: QApplication, scale: float) -> None:
 
 
 def _restyle_axis(axis: pg.AxisItem, color: str) -> None:
-    """Recolors both the axis line/ticks and the tick-number text --
-    AxisItem tracks these as separate pens (setPen alone leaves the
-    tick numbers, drawn via a distinct _textPen, at whatever color was
-    in effect when the axis was first built)."""
+    """Recolor both the axis line and ticks and the tick labels. AxisItem
+    draws the labels with a separate text pen, so setPen alone leaves them
+    in the color they had when the axis was built."""
     axis.setPen(color)
     axis.setTextPen(color)
 
 
 def _restyle_label(label: pg.LabelItem, color: str) -> None:
-    """Re-renders a pyqtgraph LabelItem (a plot's title, or one legend
-    entry's text) in ``color``. LabelItem bakes its color into a fixed
-    HTML string at setText() time rather than tracking it as a live
-    pen/property -- confirmed empirically that neither PlotItem.
-    titleLabel nor LegendItem's own setLabelTextColor (which only
-    updates each item's stored *option*, via LabelItem.setAttr, without
-    ever re-rendering the HTML) actually change what's on screen;
-    calling setText() again with the new color is what forces the
-    re-render."""
+    """Redraw a pyqtgraph LabelItem (a plot title or a legend entry) in
+    ``color``. LabelItem writes its color into an HTML string when
+    setText() is called. LegendItem.setLabelTextColor only updates the
+    stored option (via LabelItem.setAttr) without redrawing, so calling
+    setText() again with the new color is needed."""
     label.setText(label.text, color=color)
 
 
 def set_accent_color(app: QApplication, color: str) -> None:
-    """Changes ACCENT (the app-wide text/border/plot-axis/legend color)
-    at runtime and re-applies it to an already-open GUI, not just
-    whatever gets built after this call. DISABLED (the "grayed out"
-    color used for disabled buttons/checkboxes, e.g. while a stage's
-    Apply/Commit is running) is re-derived from the new ACCENT too, so
-    it shifts hue family along with everything else instead of staying
-    a fixed blue-gray.
+    """Change ACCENT (the app-wide text, border, plot-axis and legend color)
+    and apply it to the open GUI. DISABLED (the grayed-out color of disabled
+    buttons and checkboxes) is derived again from the new ACCENT.
 
-    Two different re-application mechanisms are needed, matching the
-    same "already-constructed widgets don't reliably pick up a later
-    global change" gotcha set_font_size_scale documents:
-    - Qt's own QSS-styled chrome (buttons, tabs, checkboxes, labels,
-      borders, ...) IS automatically re-polished by a fresh
-      app.setStyleSheet() call -- unlike fonts, this part needs no
-      per-widget walk.
-    - pyqtgraph draws its own canvas rather than following Qt's
-      stylesheet, and pg.setConfigOption("foreground", ...) only
-      affects pyqtgraph objects created AFTER the call -- already-built
-      plots' axis pens/text and any already-added legend's colors need
-      updating directly, via _reachable_widgets (see its own docstring
-      for why that's used here rather than app.allWidgets()).
-      pg.ImageView's own histogram/LUT widget has an AxisItem of its
-      own (its intensity-scale ticks) that's easy to miss since it
-      isn't reachable through a PlotWidget at all."""
+    Two kinds of update are needed:
+    - Qt stylesheet styling (buttons, tabs, checkboxes, labels, borders) is
+      reapplied to existing widgets by calling app.setStyleSheet() again.
+    - pyqtgraph ignores the stylesheet, and pg.setConfigOption("foreground")
+      only affects objects created afterward. Existing plots' axes, titles
+      and legends are therefore recolored directly, found with
+      _reachable_widgets. Each pg.ImageView's histogram widget has its own
+      AxisItem (the intensity-scale ticks), which is not inside a
+      PlotWidget and is handled separately."""
     global ACCENT, DISABLED
     ACCENT = color
     DISABLED = _muted_color(color)
@@ -295,7 +262,7 @@ def set_accent_color(app: QApplication, color: str) -> None:
             _restyle_label(plot_item.titleLabel, ACCENT)
         legend = plot_item.legend
         if legend is not None:
-            legend.setLabelTextColor(ACCENT)  # sets the legend's OWN default for any item added later
+            legend.setLabelTextColor(ACCENT)  # default for entries added later
             legend.setPen(pg.mkPen(ACCENT))
             legend.setBrush(pg.mkBrush(PANEL_BACKGROUND))
             for _sample, label in legend.items:

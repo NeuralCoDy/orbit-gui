@@ -1,5 +1,5 @@
-"""Shared "pop this stack/movie out into its own viewer" behavior used
-by both StagePanel's Play Movie buttons and ImageSlideshow's View Large.
+"""Opens a stack or movie in its own viewer window. Used by StagePanel's Play Movie
+buttons, ImageSlideshow's View Large and LoadTab.
 """
 
 from __future__ import annotations
@@ -9,9 +9,8 @@ from movieslider.gui.movie_slider_widget import MovieSliderWidget
 
 
 def show_movie_popout(player: MovieSliderWidget | None, data: np.ndarray, title: str) -> MovieSliderWidget:
-    """Lazily creates (or reuses) a MovieSliderWidget showing ``data``,
-    titled ``title``, and brings it to front. Returns the player so the
-    caller can hold onto it for next time."""
+    """Shows ``data`` in ``player`` (a new MovieSliderWidget if None), titled ``title``,
+    and brings it to the front. Returns the player so the caller can reuse it next time."""
     if player is None:
         player = MovieSliderWidget()
     player.show_movie(data)

@@ -1,9 +1,9 @@
-"""Run SEUDO for one or more cells, each restricted to just the frames
-spanned by its own detected transients -- ported from the `seudo`
-package's run_seudo_on_transients.py (itself a port of the core idea in
-SEUDO's parallelSEUDO.m; cells run sequentially here rather than via
-parfor, a wall-clock simplification only -- each cell's computation is
-already independent of the others).
+"""Run SEUDO for one or more cells, each restricted to the frames spanned by
+its own detected transients. Ported from the `seudo` package's
+run_seudo_on_transients.py, which ports the core idea of SEUDO's
+parallelSEUDO.m. Cells run one after another here instead of in a parfor
+loop. The results are the same because each cell's computation is
+independent of the others.
 """
 
 from __future__ import annotations
@@ -15,7 +15,8 @@ from .estimate import estimate_time_courses_with_seudo
 
 def frame_blocks_for_cell(transient_info: list[dict], cell_idx: int) -> list[tuple[int, int]]:
     """(start, end) 0-indexed inclusive frame ranges spanning cell_idx's
-    detected transients (already t_pre/t_post padded by compute_transient_info)."""
+    detected transients. compute_transient_info has already padded them by
+    t_pre/t_post."""
     times = transient_info[cell_idx]["times"]
     return [(int(s), int(e)) for s, e in times]
 
@@ -31,11 +32,12 @@ def run_seudo_restricted_to_transients(
     """Run estimate_time_courses_with_seudo for each of which_cells
     (default: all), restricted to that cell's own detected-transient
     frames. progress_callback(done, total, cell_idx) fires after each
-    cell; frame_progress_callback(col, cell_idx, frames_done,
-    total_frames) fires as each frame within the current cell finishes.
+    cell. frame_progress_callback(col, cell_idx, frames_done, total_frames)
+    fires as each frame within the current cell finishes.
 
-    Returns a combined result dict (tc/tc_lsq of shape (mov_f,
-    len(which_cells))) and appends it to se.tc_seudo."""
+    Returns a combined result dict and appends it to se.tc_seudo. Its tc and
+    tc_lsq have shape (mov_f, len(which_cells)) and are NaN outside each
+    cell's transient frames."""
     tc_struct = se._resolve_tc_struct(which_struct)
     transient_info = tc_struct["transient_info"]
     which_cells = list(range(se.n_cells)) if which_cells is None else list(which_cells)

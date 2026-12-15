@@ -34,11 +34,11 @@ def _wait_for_worker(tab, timeout_ms=10000):
 
 
 def _calcium_trace(n_frames, rng, rate=0.03, decay=0.9, amp=4.0):
-    # A smooth exponential-decay transient, not per-frame i.i.d. noise --
-    # CNMF-E's corr*PNR seeding needs actual temporal structure to read
-    # a "cell" as different from noise (unlike _synthetic_movie's plain
-    # per-frame-random bump, which CNMF's own intensity-peak seeding
-    # doesn't care about).
+    # Spikes followed by exponential decay, not independent per-frame noise.
+    # CNMF-E seeds cells from local correlation times peak-to-noise ratio
+    # (corr*PNR), which needs real temporal structure to tell a cell from
+    # noise. CNMF seeds from intensity peaks, so _synthetic_movie's
+    # per-frame random values are enough for it.
     spikes = (rng.random(n_frames) < rate).astype(float) * rng.uniform(1, 2, n_frames)
     trace = np.zeros(n_frames)
     for t in range(1, n_frames):
@@ -105,9 +105,9 @@ def test_method_combo_switches_parameter_group_and_action_widget():
 
 
 def test_correlation_params_live_on_the_main_screen_not_the_dialog():
-    # Correlation click-to-add is always active, independent of Method --
-    # its params live on the main screen, not behind Parameters..., so
-    # they're unaffected by the dialog's per-method show_only_group.
+    # Correlation click-to-add is always active, whatever the Method. Its
+    # params are on the main screen, not in the Parameters... dialog, so the
+    # dialog's per-method show_only_group does not hide them.
     state = AppState()
     tab = SourceExtractionTab(state)
 
@@ -134,7 +134,7 @@ def test_cnmf_patch_rows_only_visible_for_cnmf_method_and_when_checked():
     state = AppState()
     tab = SourceExtractionTab(state)
 
-    # Default: PCA-ICA selected, checkbox unchecked -- patch rows hidden either way.
+    # Default: PCA-ICA selected, checkbox unchecked; patch rows hidden either way.
     assert not tab.params_dialog.form.isRowVisible(tab.cnmf_patch_size_spin)
 
     tab.method_combo.setCurrentIndex(tab.method_combo.findText("CNMF"))
@@ -202,7 +202,7 @@ def test_modality_warning_for_cnmf_e_with_2p_somatic():
 
 
 def test_modality_warning_absent_for_cnmf_e_with_1p_somatic():
-    # The correct pairing shouldn't warn.
+    # The correct pairing must not warn.
     state = AppState()
     tab = SourceExtractionTab(state)
 
@@ -287,10 +287,9 @@ def test_modality_warning_updates_live_when_load_tab_toggle_changes():
 
 
 def test_fov_view_panning_is_always_disabled():
-    # Clicking the FOV view always seeds a new ROI now (no separate "click
-    # mode" toggle), so pyqtgraph's default left-drag panning -- which a
-    # real mouse's few pixels of jitter could trigger mid-click -- is
-    # permanently off there rather than only while some mode is armed.
+    # Clicking the FOV view always seeds a new ROI (there is no "click mode"
+    # toggle). pyqtgraph's default left-drag panning could be triggered by a
+    # few pixels of mouse jitter during a click, so it is always off there.
     state = AppState()
     tab = SourceExtractionTab(state)
     view_box = tab.review_panel.fov_view.getView()
@@ -355,7 +354,7 @@ def test_commit_moves_only_accepted_rois_into_state_and_accumulates():
     assert state.rois[0].status == "accepted"
     assert state.pipeline == ["Load", "Correlation ROIs"]
     assert committed == [1]
-    # the rejected candidate stays around for continued review, not silently dropped
+    # the rejected candidate stays for further review, not silently dropped
     assert len(tab._candidates) == 1
     assert tab._candidates[0].status == "rejected"
 
@@ -401,7 +400,7 @@ def test_commit_does_not_count_a_still_pending_candidate_as_deleted():
     tab._grow_from_seeds(movie, [(7, 7), (22, 22)])
     _wait_for_worker(tab)
     tab._candidates[0].status = "accepted"
-    # tab._candidates[1] stays "pending" -- left for later review, not deleted
+    # tab._candidates[1] stays "pending" for later review, not deleted
 
     tab._commit()
 
@@ -442,7 +441,7 @@ def test_preview_is_listed_as_roi_minus_one_and_auto_selected_for_its_trace():
     panel = tab.review_panel
     assert panel.table.rowCount() == 1
     assert panel.table.item(0, 0).text() == "-1"
-    # auto-selected -- trace shows without an explicit click on the row
+    # auto-selected, so its trace is plotted without a click on the row
     assert len(panel.trace_plot.getPlotItem().listDataItems()) == 1
 
 
@@ -526,8 +525,8 @@ def test_delete_selected_removes_roi_from_collection_entirely():
 
 
 def test_commit_with_nothing_accepted_is_a_no_op(monkeypatch):
-    # _commit() pops a modal QMessageBox.information when there's nothing
-    # accepted -- stub it out so the test doesn't block waiting for a click.
+    # _commit() opens a modal QMessageBox.information when nothing is
+    # accepted. Stub it so the test does not block waiting for a click.
     monkeypatch.setattr("orbitapp.tabs.source_extraction_tab.QMessageBox.information", lambda *a, **k: None)
 
     state = AppState()
@@ -780,7 +779,7 @@ def test_run_cnmf_without_data_warns(monkeypatch):
 def _pca_ica_fingerprint(tab, movie):
     kwargs = dict(n_pca_components=tab.n_pca_components_spin.value(), n_ica_components=tab.n_ica_components_spin.value())
     # trailing None matches _run_batch_method's extra_fingerprint default
-    # (a normal, non-test run) -- see run_test_btn's n_frames_limit.
+    # (a normal, non-test run). See run_test_btn's n_frames_limit.
     return (id(movie), pca_ica_source_extraction, tuple(sorted(kwargs.items())), None)
 
 
@@ -860,7 +859,7 @@ def test_clear_all_wipes_pending_candidates_and_committed_rois_when_confirmed(mo
     assert tab._candidates == []
     assert state.rois == []
     # unlike other stages' history, the undone source-extraction block is
-    # removed too -- it no longer has any committed ROIs to describe
+    # removed too, since it no longer has any committed ROIs to describe
     assert state.pipeline == ["Load"]
     assert changed == [1]
     assert tab._next_id == 0
@@ -882,7 +881,7 @@ def test_clear_all_does_nothing_when_declined(monkeypatch):
 
     tab._on_clear_all_clicked()
 
-    assert len(tab._candidates) == 0  # the accepted one was already committed, none left pending
+    assert len(tab._candidates) == 0  # the accepted one was already committed; none left pending
     assert len(state.rois) == 1
 
 
@@ -916,7 +915,7 @@ def test_correlation_preview_records_seed_loc_and_resolved_threshold():
     assert isinstance(roi.params["threshold"], float)
     assert roi.params["max_dist"] == tab.max_dist_spin.value()
     assert roi.params["growth_method"] == tab.growth_method_combo.currentText()
-    assert "local_corr_image" not in roi.params  # not JSON-serializable, and not a "parameter" per se
+    assert "local_corr_image" not in roi.params  # not JSON-serializable, and not a user-set parameter
 
 
 def test_correlation_batch_seeds_each_record_their_own_seed_loc_and_threshold():
@@ -975,15 +974,13 @@ def test_cnmf_rois_record_the_batch_parameters_used():
 
 
 def _graft_friendly_movie(height=30, width=30, n_frames=150, seed=0):
-    """A higher-contrast synthetic movie than the shared _synthetic_movie
-    above -- GraFT's random dictionary initialization makes it more
-    sensitive to blob contrast than CNMF/PCA-ICA are (confirmed
-    empirically: the shared, lower-contrast fixture only converges to
-    both blobs in ~75% of unseeded runs at the UI's default parameters,
-    even with regularization all the way down at 0 -- this one is
-    reliable in 8/8 trials at the UI's actual (heavier) default
-    regularization values, matching what orbit.roi_extraction_graft's
-    own tests already use)."""
+    """A higher-contrast synthetic movie than _synthetic_movie above, the
+    same one the orbit.roi_extraction_graft tests use. GraFT's random
+    dictionary initialization makes it more sensitive to blob contrast than
+    CNMF/PCA-ICA. With the lower-contrast _synthetic_movie, GraFT found both
+    blobs in only ~75% of unseeded runs at the UI's default parameters, even
+    with regularization at 0. This movie worked in 8/8 trials at the UI's
+    default (heavier) regularization."""
     rng = np.random.default_rng(seed)
     movie = rng.standard_normal((height, width, n_frames)).astype(np.float64) * 0.1 + 1.0
     movie[5:10, 5:10, :] += 3 * np.clip(rng.standard_normal(n_frames), 0, None)
@@ -1000,9 +997,9 @@ def test_run_graft_adds_candidates_from_both_synthetic_blobs():
     _wait_for_worker(tab)
 
     tab.method_combo.setCurrentIndex(tab.method_combo.findText("GraFT"))
-    # graft_n_dict_spin's own default (20), and every other GraFT param
-    # left at the UI's own defaults -- this movie profile converges
-    # reliably at those actual defaults (see _graft_friendly_movie).
+    # graft_n_dict_spin and every other GraFT param stay at the UI defaults.
+    # This movie converges reliably at those defaults (see
+    # _graft_friendly_movie).
     tab._on_run_graft_clicked()
     _wait_for_worker(tab, timeout_ms=30000)
 
@@ -1010,7 +1007,7 @@ def test_run_graft_adds_candidates_from_both_synthetic_blobs():
     assert all(roi.source_method == "graft" for roi in tab._candidates)
     assert all(roi.status == "pending" for roi in tab._candidates)
     assert all(roi.neuropil_trace is not None for roi in tab._candidates)
-    assert all(roi.spike_trace is None for roi in tab._candidates)  # GraFT doesn't produce one, unlike CNMF
+    assert all(roi.spike_trace is None for roi in tab._candidates)  # GraFT does not produce one, unlike CNMF
 
     centers = [np.argwhere(roi.mask).mean(axis=0) for roi in tab._candidates if roi.mask.any()]
     near_a = any(np.hypot(*(c - (7.5, 7.5))) < 4 for c in centers)
@@ -1143,7 +1140,7 @@ def test_run_graft_volumetric_with_an_all_true_mask_warns_and_does_not_run(monke
     state.volumetric = True
     movie, mask = _synthetic_volumetric_movie(n_frames=20)
     state.load("movie.fits", movie)
-    state.mask = np.ones_like(mask)  # an explicit Clear Mask -- doesn't restrict anything
+    state.mask = np.ones_like(mask)  # an explicit Clear Mask, which restricts nothing
     tab = SourceExtractionTab(state)
     tab.on_data_loaded()
 
@@ -1200,8 +1197,8 @@ def test_run_patch_graft_volumetric_produces_true_3d_rois():
 
 
 def test_review_panel_does_not_crash_on_3d_rois():
-    # ROIReviewPanel's rendering is inherently 2D -- confirms it depth-
-    # projects rather than erroring when fed a real 3D-masked ROI.
+    # ROIReviewPanel draws in 2D. Checks that it projects over depth instead
+    # of raising when given an ROI with a 3D mask.
     state = AppState()
     state.volumetric = True
     movie, mask = _synthetic_volumetric_movie()
@@ -1248,9 +1245,9 @@ def _single_blob_onset_movie(height=30, width=30, n_frames=40, onset=5, amplitud
 
 
 def _set_lenient_real_seudo_params(tab):
-    """Small/lenient enough to reliably discover a single synthetic blob
-    within a short test movie -- the wrapper's own defaults are tuned for
-    real, much longer recordings."""
+    """Settings lenient enough to reliably find a single synthetic blob in a
+    short test movie. The wrapper's defaults are tuned for real, much longer
+    recordings."""
     tab.real_seudo_min_roi_size_spin.setValue(5)
     tab.real_seudo_consecutive_frames_spin.setValue(3)
     tab.real_seudo_lookahead_frames_spin.setValue(1)
@@ -1282,7 +1279,7 @@ def test_run_real_seudo_adds_a_candidate_at_the_synthetic_blob():
     assert len(tab._candidates) >= 1
     assert all(roi.source_method == "real_seudo" for roi in tab._candidates)
     assert all(roi.status == "pending" for roi in tab._candidates)
-    assert all(roi.spike_trace is None for roi in tab._candidates)  # Real-SEUDO doesn't produce one, unlike CNMF
+    assert all(roi.spike_trace is None for roi in tab._candidates)  # Real-SEUDO does not produce one, unlike CNMF
 
     centers = [np.argwhere(roi.mask).mean(axis=0) for roi in tab._candidates if roi.mask.any()]
     assert any(np.hypot(*(c - (15, 15))) < 4 for c in centers)
@@ -1326,9 +1323,9 @@ def test_on_modality_changed_disables_real_seudo_when_volumetric():
 
 
 # --- "Run <N>-frame test" button ---------------------------------------
-# _TEST_N_FRAMES is monkeypatched down to a small value throughout so these
-# tests don't need a genuinely 10000+-frame synthetic movie to exercise the
-# gray-out/enabled boundary or an actual capped run.
+# _TEST_N_FRAMES (10000) is monkeypatched to a small value throughout, so these
+# tests do not need a 10000+-frame synthetic movie to test when the button is
+# grayed out or to run a capped run.
 
 def test_run_test_btn_is_disabled_with_no_data_loaded():
     state = AppState()
@@ -1403,19 +1400,17 @@ def test_on_run_test_clicked_dispatches_to_whichever_method_is_selected(monkeypa
 
 
 def test_clicking_a_run_button_for_real_uses_the_full_movie_not_zero_frames(monkeypatch):
-    # Regression test for a real bug: QPushButton.clicked always emits its
-    # own `checked: bool` argument. _add_run_action used to connect it
-    # straight to slot (btn.clicked.connect(slot)), and every
-    # _on_run_*_clicked has an optional n_frames_limit *first* parameter
-    # (for run_test_btn's use) -- so a REAL click bound n_frames_limit=False
-    # (Qt's checked state), and since False is not None, the code took the
-    # "capped" branch and sliced movie[:, :, :False] == 0 frames. Every
-    # other test in this file calls the slot directly in Python
-    # (tab._on_run_graft_clicked()), which always correctly defaults
-    # n_frames_limit to None -- only an actual button.click() (a real Qt
-    # signal emission, matching what a user's mouse click produces)
-    # reproduces the bug, which is why it went undetected until a user hit
-    # it live. Covers all five buttons since they share _add_run_action.
+    # Regression test: QPushButton.clicked always emits a `checked: bool`
+    # argument. Every _on_run_*_clicked takes an optional n_frames_limit as
+    # its *first* parameter (for run_test_btn). If _add_run_action connects
+    # the signal straight to the slot (btn.clicked.connect(slot)), a real
+    # click binds n_frames_limit=False. False is not None, so the code takes
+    # the capped branch and slices movie[:, :, :False], which has 0 frames.
+    # The other tests in this file call the slot directly
+    # (tab._on_run_graft_clicked()), where n_frames_limit defaults to None.
+    # Only a real button.click() (a Qt signal emission, like a mouse click)
+    # reproduces the bug. Covers all five buttons, since they share
+    # _add_run_action.
     n_frames = 60
     state = AppState()
     state.load("movie.tif", _synthetic_movie(n_frames=n_frames))
@@ -1471,9 +1466,8 @@ def test_run_test_btn_caps_pca_ica_to_the_requested_frame_count(monkeypatch):
     tab = SourceExtractionTab(state)
     tab.on_data_loaded()
     _wait_for_worker(tab)
-    # Component counts must fit within the 20-frame test cap below (the
-    # spinboxes' own defaults, 50/40, exceed it and would make sklearn
-    # raise -- see _set_lenient_real_seudo_params's own precedent).
+    # Component counts must fit within the 20-frame test cap below. The
+    # spinbox defaults (50/40) exceed it and would make sklearn raise.
     tab.n_pca_components_spin.setValue(10)
     tab.n_ica_components_spin.setValue(6)
 
@@ -1492,9 +1486,9 @@ def test_run_test_btn_caps_pca_ica_to_the_requested_frame_count(monkeypatch):
 
 
 def test_run_test_btn_and_a_full_run_are_not_treated_as_the_same_prior_run(monkeypatch):
-    # A test run and a full run share every algorithm kwarg, but must not
-    # be mistaken for "already ran with these exact parameters" against
-    # each other -- extra_fingerprint (the n_frames_limit) keeps them apart.
+    # A test run and a full run share every algorithm kwarg, but neither may
+    # count as a repeat of the other. extra_fingerprint (the n_frames_limit)
+    # keeps them apart.
     monkeypatch.setattr("orbitapp.tabs.source_extraction_tab._TEST_N_FRAMES", 20)
     state = AppState()
     state.load("movie.tif", _synthetic_movie(n_frames=60))
@@ -1514,7 +1508,7 @@ def test_run_test_btn_and_a_full_run_are_not_treated_as_the_same_prior_run(monke
     tab.method_combo.setCurrentIndex(tab.method_combo.findText("PCA-ICA"))
     tab._on_run_pca_ica_clicked()  # full run
     _wait_for_worker(tab)
-    tab._on_run_test_clicked()  # test run, same params -- must not be seen as a repeat of the full run
+    tab._on_run_test_clicked()  # test run with the same params; must not count as a repeat of the full run
     _wait_for_worker(tab)
 
     assert prompted == []

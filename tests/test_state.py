@@ -43,9 +43,9 @@ def test_modality_modifiers_in_fixed_display_order():
 
 
 def test_load_does_not_reset_modality_toggles():
-    # Unlike pipeline/rois/steps, the modality toggles describe the
-    # *kind* of dataset being analyzed, independent of any one file --
-    # a fresh Load shouldn't silently clear the user's selection.
+    # Unlike pipeline/rois/steps, the modality toggles describe the *kind* of
+    # dataset being analyzed, not any one file. A fresh Load must not
+    # silently clear the user's selection.
     state = AppState()
     state.widefield = True
     state.load("/some/movie.tif", np.zeros((4, 4, 5)))
@@ -130,9 +130,9 @@ def test_clear_rois_empties_committed_rois_and_removes_their_pipeline_blocks():
     state.clear_rois()
 
     assert state.rois == []
-    # Unlike every other stage's history (left as-is), the now-undone
-    # source-extraction blocks are removed -- they'd otherwise claim ROIs
-    # were committed that no longer exist anywhere in the session.
+    # Unlike every other stage's history (left as-is), the undone
+    # source-extraction blocks are removed. Otherwise they would list
+    # committed ROIs that no longer exist in the session.
     assert state.pipeline == ["Load"]
     assert [s.stage for s in state.steps] == ["load"]
 

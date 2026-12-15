@@ -1,8 +1,8 @@
-"""Motion correction (rigid + piecewise-rigid), ported from pyGraFT's
-graft/motion_correction.py (same author, a Python port of the core
-NoRMCorre registration algorithm). See that module's docstring for the
-Guizar-Sicairos subpixel-registration and displacement-field-warp design
-notes -- unchanged here, just relocated.
+"""Rigid and piecewise-rigid motion correction, ported from pyGraFT's
+graft/motion_correction.py (same author), which is a Python port of the
+core NoRMCorre registration algorithm. That module's docstring has the
+design notes on Guizar-Sicairos subpixel registration and the
+displacement-field warp, which also apply here.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from ._blocks import chunked_median, iter_axis_slices
 from ._concurrency import available_cpu_count
 
 _DEFAULT_MAX_WORKERS = 4
-_SMOOTH_ENOUGH_PRIME = 53  # an axis whose length's largest prime factor is <= this FFTs fast enough without padding
+_SMOOTH_ENOUGH_PRIME = 53  # an axis whose length has no prime factor above this is fast enough to FFT unpadded
 
 
 def _largest_prime_factor(n: int) -> int:
@@ -32,26 +32,22 @@ def _largest_prime_factor(n: int) -> int:
 
 
 def _pad_to_fast_len(image: np.ndarray, mode: str = "constant") -> np.ndarray:
-    """Pads ``image`` (bottom/right of each axis, via ``mode``) up to the
-    next FFT-efficient size per axis (scipy.fft.next_fast_len) --
-    dimension-agnostic, so this works for both a 2D frame and a 3D
-    volume (see motion_correction_3d.py, which reuses _apply_shift/
-    _estimate_shift as-is).
+    """Pads ``image`` (at the end of each axis, using ``mode``) up to the
+    next FFT-efficient size per axis (scipy.fft.next_fast_len). Works in
+    any number of dimensions, so motion_correction_3d.py reuses
+    _apply_shift and _estimate_shift unchanged on 3D volumes.
 
-    An "unlucky" size -- one with a large prime factor, e.g. a 500px
-    frame split into a grid_size=32 grid of patches lands most patches
-    at 31px wide, and 31 is prime -- can make an FFT several times
-    slower than a same-ballpark size with only small prime factors
-    (confirmed empirically: a 509x509 FFT took ~5x longer than padding
-    up to 512x512 first, including the padding's own cost).
+    A size with a large prime factor can make an FFT several times slower
+    than a nearby size with only small prime factors. A 509x509 FFT took
+    about 5x longer than padding to 512x512 first, including the cost of
+    padding.
 
-    An axis is only padded if its length has a prime factor larger than
-    ``_SMOOTH_ENOUGH_PRIME`` -- pocketfft handles a moderately-composite
-    size efficiently enough (a factor of, say, 53 costs maybe 1.5x a
-    fully smooth transform), and for a whole 3D volume the padding copy
-    is gigabytes, dwarfing that. A genuinely pathological size (a large
-    prime like 509, or a small prime like the 31px patch above) still
-    gets padded. No-op (no copy) when every axis is smooth enough."""
+    An axis is padded only if its length has a prime factor larger than
+    ``_SMOOTH_ENOUGH_PRIME``. pocketfft handles smaller factors well enough
+    (a factor of 53 costs roughly 1.5x a transform with only small
+    factors), while padding a whole 3D volume copies gigabytes. So a large
+    prime like 509 is padded, but e.g. a 31 px patch is not. Returns
+    ``image`` itself (no copy) when no axis needs padding."""
     target_shape = tuple(
         next_fast_len(n) if _largest_prime_factor(n) > _SMOOTH_ENOUGH_PRIME else n for n in image.shape
     )
@@ -68,69 +64,60 @@ def _resolve_max_workers(max_workers: int | None, bin_width: int, default: int =
 
 
 def _median_over_axis(arr: np.ndarray, axis: int) -> np.ndarray:
-    """Chunked ``np.median(arr, axis=axis)`` -- float32 output (motion
-    correction never needs more), and ``max_block=None`` since only the
-    byte budget matters here (a chunk safely spanning thousands of
-    pixels is fine; capping it lower would just mean more np.median
-    calls for no memory benefit). ``arr`` is never mutated."""
+    """``np.median(arr, axis=axis)`` computed in blocks, with float32
+    output (motion correction never needs more precision).
+    ``max_block=None`` because only the byte budget matters here. A lower
+    cap would only mean more np.median calls with no memory benefit.
+    ``arr`` is not modified."""
     return chunked_median(arr, axis, out_dtype=np.float32, max_block=None)
 
 
 def _as_float_working_copy(movie: np.ndarray) -> np.ndarray:
-    """A float32 (H, W, T) array this function owns and can register
-    into in place, without mutating whatever the caller passed in.
+    """A float32 (H, W, T) copy of ``movie`` that registration can write
+    into in place without modifying the caller's array.
 
-    float32, not float64: phase-correlation shift estimates are
-    unaffected by the narrower mantissa at realistic upsample_factors
-    (20-50), and raw microscopy movies -- usually uint16 or float32 --
-    are exactly the inputs large enough for a float64 working copy to
-    matter (a uint16 volume becomes a 4x-larger array as float64 vs 2x
-    as float32, with the original still referenced alongside it). Matches
-    the float32 FITS memmap the chunked-Commit path already writes into
-    (see _setup_registration's ``output``).
+    float32 instead of float64: phase-correlation shift estimates are not
+    affected by the lower precision at realistic upsample factors (20-50).
+    Raw microscopy movies (usually uint16 or float32) are large enough for
+    a float64 copy to matter: a uint16 volume grows 4x as float64 but only
+    2x as float32, while the original is still in memory. float32 also
+    matches the FITS memmap that the chunked Commit path writes into (see
+    _setup_registration's ``output``).
 
-    A dtype conversion (the common case: raw movies are uint16 or, when
-    already float, usually float64) already allocates a fresh, private,
-    writable array -- calling .copy() on top of that in every case
-    doubled peak memory for exactly the inputs most likely to be large
-    (measured: ~13x a uint16 movie's raw size, vs ~7x once this
-    redundant copy is skipped). So the explicit copy is made only when
-    the input is *already* float32, the one case where np.asarray would
-    hand back something backed by the caller's data. That test is on the
-    dtype, not on object identity: np.asarray of a float32 np.memmap
-    returns a plain-ndarray *view* (fails ``is``) that is also read-only,
-    and registering into that raises rather than copying."""
+    Converting the dtype (the common case: uint16 or float64 input)
+    already allocates a new writable array. Calling .copy() on top of that
+    doubled peak memory for exactly the largest inputs (about 13x a uint16
+    movie's raw size, versus about 7x without the extra copy). So an
+    explicit copy is made only when the input is already float32, the one
+    case where np.asarray would return the caller's data. The test is on
+    the dtype, not object identity, because np.asarray of a float32
+    np.memmap returns a plain-ndarray view (so an ``is`` check fails)
+    that is also read-only, and writing into it would raise."""
     if movie.dtype == np.float32:
-        return np.array(movie, dtype=np.float32)  # our own writable copy
-    return np.asarray(movie, dtype=np.float32)  # conversion already made a fresh, writable array
+        return np.array(movie, dtype=np.float32)  # a writable copy we own
+    return np.asarray(movie, dtype=np.float32)  # the conversion already made a new, writable array
 
 
 def _apply_shift(frame: np.ndarray, shift: np.ndarray) -> np.ndarray:
-    """Apply a rigid (dy, dx) subpixel shift via frequency-domain warping.
+    """Applies a rigid subpixel shift (one value per axis, e.g. (dy, dx))
+    by phase shifting in the frequency domain.
 
-    Pads to an FFT-fast size first (see _pad_to_fast_len) and crops back
-    to ``frame``'s own shape afterward -- "edge" padding (not zeros),
-    since unlike _estimate_shift (which only ever reads off a shift
-    scalar and discards the padded array), this array IS the output:
-    zero-padding would risk shifting real content into view of a
-    sharp-edged all-zero region near the boundary. _pad_to_fast_len is a
-    no-op (no copy) when ``frame`` is already a fast size, so the crop
-    below is then a full-extent, effectively free slice.
+    A Fourier shift is circular, so content moved past one edge would wrap
+    around to the opposite edge. Every side is therefore first
+    edge-padded by the shift's whole-pixel extent plus one, a margin the
+    shifted content never crosses. The pixels the shift uncovers then take
+    the nearest edge value instead of wrapped content. The array is then
+    padded to an FFT-fast size (see _pad_to_fast_len), and the result is
+    cropped back to ``frame``'s shape. Edge padding is used instead of
+    zeros because this array is the output: zero padding would shift a
+    sharp-edged zero region into view near the border.
 
-    scipy.fft (not np.fft) so a float32 ``frame`` -- the working dtype
-    since _as_float_working_copy -- stays complex64 through the
-    transform rather than being upcast to complex128, halving the
-    transient a whole-volume 3D FFT costs (see motion_correction_3d.py,
-    which reuses this unchanged). ``overwrite_x``/``output=`` let fftn,
-    fourier_shift, and ifftn all reuse the same complex buffer rather
-    than each allocating their own -- one whole-volume complex64 array
-    (gigabytes at a real volume's size) instead of three.
-
-    A Fourier shift is circular: content moved past one edge would wrap
-    around into the opposite edge. So every side is first edge-padded by
-    the shift's whole-pixel extent plus one (a margin the shifted content
-    never crosses), and the pixels the shift uncovers take the nearest
-    edge value instead of wrapped content. This padding always copies."""
+    Uses scipy.fft (not np.fft) so a float32 ``frame`` (the working dtype,
+    see _as_float_working_copy) stays complex64 instead of being upcast to
+    complex128. That halves the temporary memory of a whole-volume 3D FFT
+    (motion_correction_3d.py reuses this function). ``overwrite_x`` and
+    ``output=`` let fftn, fourier_shift and ifftn share one complex buffer
+    instead of three (each gigabytes for a real volume)."""
     margin = [int(np.ceil(abs(s))) + 1 for s in np.ravel(shift)]
     padded = _pad_to_fast_len(np.pad(frame, [(m, m) for m in margin], mode="edge"), mode="edge")
     spectrum = fftn(padded, overwrite_x=True)
@@ -140,7 +127,7 @@ def _apply_shift(frame: np.ndarray, shift: np.ndarray) -> np.ndarray:
 
 
 def _apply_displacement_field(frame: np.ndarray, disp_y: np.ndarray, disp_x: np.ndarray) -> np.ndarray:
-    """Apply a smooth per-pixel (dy, dx) displacement field via spline warping."""
+    """Applies a smooth per-pixel (dy, dx) displacement field by cubic spline interpolation."""
     H, W = frame.shape
     yy, xx = np.meshgrid(np.arange(H), np.arange(W), indexing="ij")
     coords = [yy - disp_y, xx - disp_x]
@@ -153,25 +140,25 @@ def _bootstrap_template(
     """Starting reference image: ``template`` if supplied, else the median
     of the first ``init_batch`` frames. Returns ``(template, initial_template)``.
 
-    _median_over_axis casts to float32 a slab at a time, so the
-    bootstrap template is identical whether the movie is already the
-    float32 working copy (in-RAM path) or still the caller's raw array
-    (``output=`` path), without materializing ``init_batch`` frames as
-    float32 up front."""
+    _median_over_axis converts to float32 one block at a time, so the
+    starting template is identical whether ``movie`` is the float32
+    working copy (in-RAM path) or the caller's raw array (``output=``
+    path), and ``init_batch`` frames are never all converted at once."""
     if template is None:
         template = _median_over_axis(movie[:, :, : min(init_batch, movie.shape[-1])], axis=2)
     return template, template.copy()
 
 
 def _upsampled_dft(data, upsampled_region_size, upsample_factor, axis_offsets):
-    """Upsampled DFT of ``data`` by matrix multiplication, evaluating only
-    an ``upsampled_region_size``-sized neighbourhood rather than a full
-    upsample_factor-times-larger FFT -- the matrix-multiply DFT trick from
-    Guizar-Sicairos, Thurman & Fienup, Opt. Lett. 33, 156-158 (2008).
+    """Upsampled DFT of ``data`` computed by matrix multiplication. It
+    evaluates only an ``upsampled_region_size`` neighborhood instead of a
+    full FFT upsample_factor times larger (the method of Guizar-Sicairos,
+    Thurman & Fienup, Opt. Lett. 33, 156-158 (2008)).
 
-    Copied from skimage.registration._phase_cross_correlation._upsampled_dft
-    (BSD-3-Clause) unmodified -- see _phase_correlate_shift for why this
-    isn't just called from skimage directly."""
+    Copied unmodified from
+    skimage.registration._phase_cross_correlation._upsampled_dft
+    (BSD-3-Clause). See _phase_correlate_shift for why skimage is not
+    called directly."""
     im2pi = 1j * 2 * np.pi
     for n_items, ups_size, ax_offset in zip(data.shape[::-1], upsampled_region_size[::-1], axis_offsets[::-1]):
         kernel = (np.arange(ups_size) - ax_offset)[:, None] * np.fft.fftfreq(n_items, upsample_factor)
@@ -181,11 +168,11 @@ def _upsampled_dft(data, upsampled_region_size, upsample_factor, axis_offsets):
 
 
 def _argmax_magnitude(arr: np.ndarray) -> tuple[int, ...]:
-    """``np.unravel_index(np.argmax(np.abs(arr)), arr.shape)`` without
-    materializing a whole-array magnitude buffer -- one axis-0 slab (see
-    orbit._blocks) at a time instead. Exact same result; on a whole
-    volume's complex spectrum this is the difference between a ~64 MiB
-    transient and a multi-GB one."""
+    """``np.unravel_index(np.argmax(np.abs(arr)), arr.shape)`` computed one
+    axis-0 block at a time (see orbit._blocks) instead of building a
+    whole-array magnitude buffer. The result is identical. On a whole
+    volume's complex spectrum the temporary is about 64 MiB instead of
+    several GB."""
     best_value = -1.0
     best_index: tuple[int, ...] | None = None
     for sl in iter_axis_slices(arr.shape, 0, itemsize=arr.itemsize):
@@ -199,26 +186,26 @@ def _argmax_magnitude(arr: np.ndarray) -> tuple[int, ...]:
 
 
 def _phase_correlate_shift(reference: np.ndarray, moving: np.ndarray, upsample_factor: int, normalization: str | None) -> np.ndarray:
-    """Subpixel shift via phase correlation -- a leaner reimplementation of
-    ``skimage.registration.phase_cross_correlation`` (same Guizar-Sicairos
-    algorithm; validated bit-for-bit identical against it across upsample
-    factors, both normalization modes, and 2D/3D shapes), returning only
-    the shift vector.
+    """Subpixel shift by phase correlation. A leaner reimplementation of
+    ``skimage.registration.phase_cross_correlation`` (the same
+    Guizar-Sicairos algorithm) that returns only the shift vector. It was
+    checked to give bit-identical shifts to skimage across upsample
+    factors, both normalization modes, and 2D and 3D shapes.
 
     skimage's version keeps several whole-array complex buffers alive at
-    once (it also computes an error/phasediff we never read, at the cost
-    of a couple more) -- at a real volume's size, gigabytes each. This
-    version reuses buffers in place (``out=``/``overwrite_x=True``) and
-    never materializes a whole-array magnitude (see _argmax_magnitude),
-    so at most ~2 whole-array complex64 buffers are alive at once:
-    measured ~10x -> ~4x one volume's size on a real (150, 3200, 530)
-    -shaped pair."""
+    once, a few of them only for the error and phasediff outputs that are
+    not used here. At a real volume's size each buffer is gigabytes. This
+    version reuses buffers in place (``out=``, ``overwrite_x=True``) and
+    never builds a whole-array magnitude (see _argmax_magnitude), so at
+    most about 2 whole-array complex64 buffers exist at once. On a real
+    (150, 3200, 530) pair, peak memory dropped from about 10x to about 4x
+    one volume's size."""
     src_freq = fftn(reference, overwrite_x=False)
     target_freq = fftn(moving, overwrite_x=True)
     np.conjugate(target_freq, out=target_freq)
     image_product = src_freq
     np.multiply(src_freq, target_freq, out=image_product)
-    del target_freq  # its data lives on, conjugated, inside image_product
+    del target_freq  # its conjugated values are now part of image_product
 
     shape = image_product.shape
     float_dtype = image_product.real.dtype
@@ -231,7 +218,7 @@ def _phase_correlate_shift(reference: np.ndarray, moving: np.ndarray, upsample_f
     elif normalization is not None:
         raise ValueError("normalization must be either phase or None")
 
-    cross_correlation = ifftn(image_product)  # a 2nd whole-array buffer -- image_product is still needed below
+    cross_correlation = ifftn(image_product)  # a 2nd whole-array buffer; image_product is still needed below
     midpoint = np.array([n // 2 for n in shape])
     shift = np.array(_argmax_magnitude(cross_correlation), dtype=float_dtype)
     shift[shift > midpoint] -= np.array(shape)[shift > midpoint]
@@ -243,10 +230,10 @@ def _phase_correlate_shift(reference: np.ndarray, moving: np.ndarray, upsample_f
         upsampled_region_size = np.ceil(upsample_factor * 1.5)
         dftshift = np.trunc(upsampled_region_size / 2.0)
         sample_region_offset = dftshift - shift * upsample_factor
-        np.conjugate(image_product, out=image_product)  # image_product's last use -- conjugate it in place
+        np.conjugate(image_product, out=image_product)  # last use of image_product, so conjugate it in place
         local_cc = _upsampled_dft(
             image_product, [upsampled_region_size] * len(shape), upsample_factor, list(sample_region_offset)
-        ).conj()  # tiny (an upsampled_region_size-per-axis neighbourhood, not whole-array)
+        ).conj()  # small: upsampled_region_size per axis, not whole-array
         local_max = np.array(np.unravel_index(np.argmax(np.abs(local_cc)), local_cc.shape), dtype=float_dtype)
         shift += (local_max - dftshift) / upsample_factor
 
@@ -259,33 +246,26 @@ def _phase_correlate_shift(reference: np.ndarray, moving: np.ndarray, upsample_f
 def _estimate_shift(
     reference: np.ndarray, moving: np.ndarray, upsample_factor: int, normalization: str | None, max_shift: float
 ) -> np.ndarray:
-    """Subpixel (dy, dx) shift of ``moving`` relative to ``reference``, clipped to ``max_shift``.
+    """Subpixel shift (one value per axis) of ``moving`` relative to
+    ``reference``, with each component clipped to ``[-max_shift, max_shift]``.
 
     Both arrays are padded to an FFT-fast size first (see
-    _pad_to_fast_len) -- unlike _apply_shift, nothing here is cropped
-    back afterward, since only a shift vector is read off, not pixel
-    data. Padding mode matters a lot here, confirmed empirically: zero
-    padding (this function's first attempt) is NOT a harmless no-op the
-    way it sounds -- it adds a hard, perfectly-aligned-between-the-two-
-    images edge discontinuity that dominates the cross-power spectrum
-    and made phase_cross_correlation report a shift of exactly zero
-    regardless of the images' true relative shift on a synthetic
-    known-shift test. "edge" padding (extending each border's own pixel
-    values outward, not dropping to zero) avoids that dominant artifact
-    and tracked the true shift closely in the same test (within ~0.1px
-    at upsample_factor=50) -- still a small approximation, not exact,
-    but a reasonable trade for the speedup on an unlucky size. Patch-
-    based correction is the main beneficiary -- _patch_centers's patch
-    widths have no reason to land on an FFT-friendly size (e.g. a 500px
-    frame split grid_size=32-ish lands most patches at 31px, which is
-    prime), and this function is called once per patch per frame there.
+    _pad_to_fast_len). Nothing is cropped afterward because only a shift
+    vector is computed, not pixel data. The padding mode matters. Zero
+    padding adds a sharp edge at the same place in both images, which
+    dominates the cross-power spectrum. In a synthetic test with a known
+    shift, it made the estimate exactly zero whatever the true shift.
+    "edge" padding (repeating each border's pixel values outward) avoids
+    that and tracked the true shift to within about 0.1 px at
+    upsample_factor=50. That small error is a reasonable price for the
+    speedup on a slow FFT size. Patch-based correction calls this once per
+    patch per frame, and its patch widths (see _patch_centers) can land
+    on any size.
 
-    Shift estimation itself is _phase_correlate_shift, a leaner
-    reimplementation of skimage's phase_cross_correlation -- see its own
-    docstring. Only ``shift`` is ever needed here (not skimage's
-    error/phasediff), which is also why that version never hits the
-    float32 overflow skimage's error term used to warn about on a whole
-    volume."""
+    The shift itself comes from _phase_correlate_shift (see its
+    docstring). Because only the shift is computed, not skimage's error
+    term, the float32 overflow that skimage's error term warned about on
+    whole volumes does not occur."""
     reference = _pad_to_fast_len(reference, mode="edge")
     moving = _pad_to_fast_len(moving, mode="edge")
     shift = _phase_correlate_shift(reference, moving, upsample_factor, normalization)
@@ -301,10 +281,13 @@ def _register_in_chunks(
     accum: np.ndarray,
     template: np.ndarray,
 ) -> np.ndarray:
-    """Register frames 0..T against a template refreshed every ``bin_width``
-    frames. Frames within one chunk share a template and don't depend on
-    each other, so they register concurrently in a thread pool (scipy's
-    FFT/tensordot and spline routines release the GIL)."""
+    """Registers frames 0..T-1 in chunks of ``bin_width`` frames. Each
+    chunk is registered against the current template, which is then
+    replaced by the median of that chunk's registered frames. Returns the
+    last template. Frames in one chunk share a template and do not depend
+    on each other, so they run in parallel in a thread pool (scipy's FFT,
+    tensordot and spline routines release the GIL, Python's global
+    interpreter lock). Each frame's ``delta`` is added to ``accum[t]``."""
     for chunk_start in range(0, T, bin_width):
         chunk_end = min(chunk_start + bin_width, T)
         chunk_template = template
@@ -329,17 +312,18 @@ def _setup_registration(
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray, np.ndarray, int, int]:
     """Shared setup for rigid_motion_correct/patch_motion_correct.
 
-    When ``output`` is given (typically a FITS-backed memmap -- see
+    When ``output`` is given (typically a FITS-backed memmap, see
     StageTab._chunked_commit), registration reads frames from ``movie``
-    (possibly itself a memmap, left untouched) and writes corrected
-    frames into ``output`` instead of allocating a second in-RAM working
-    copy -- this is what keeps a memmap Commit's peak memory bounded by
-    chunk size rather than the whole movie. Returns (registered,
-    initial_read_source, template, initial_template, T, workers);
-    ``initial_read_source`` is ``movie`` itself when writing to a
-    separate ``output`` (registered/output starts uninitialized), or
-    None when registering in place (the usual, non-memmap case), meaning
-    the first pass should read from ``registered`` directly."""
+    (which may also be a memmap and is not modified) and writes corrected
+    frames into ``output`` instead of an in-RAM working copy. This keeps a
+    memmap Commit's peak memory set by the chunk size instead of the whole
+    movie.
+
+    Returns (registered, initial_read_source, template, initial_template,
+    T, workers). ``initial_read_source`` is ``movie`` when writing to a
+    separate ``output`` (which starts uninitialized). It is None when
+    registering in place (the usual in-RAM case), meaning the first pass
+    reads from ``registered``."""
     if output is not None:
         T = movie.shape[-1]
         template, initial_template = _bootstrap_template(movie, template, init_batch)
@@ -349,7 +333,7 @@ def _setup_registration(
         movie = _as_float_working_copy(movie)
         T = movie.shape[-1]
         template, initial_template = _bootstrap_template(movie, template, init_batch)
-        registered = movie  # movie is already a private float32 copy -- no second copy needed
+        registered = movie  # movie is already our own float32 copy, so no second copy is needed
         initial_read_source = None
     workers = _resolve_max_workers(max_workers, bin_width)
     return registered, initial_read_source, template, initial_template, T, workers
@@ -372,15 +356,16 @@ def rigid_motion_correct(
     ``movie`` is (H, W, T). Returns ``(registered_movie, shifts, template,
     initial_template)``:
 
-    - ``shifts`` is (T, 2) (row, col) subpixel shifts, cumulative across
-      iterations and relative to the returned (final) ``template``.
-    - ``template`` is the final (possibly iteratively refined) reference
-      image; ``initial_template`` is the bootstrap template before any
-      registration -- comparing the two is a useful diagnostic (see
-      orbit.motion_metrics).
+    - ``shifts`` is (T, 2): each frame's (row, col) subpixel shift, summed
+      over iterations. Each shift is measured against the template in use
+      for that frame's chunk (the template is updated after every
+      ``bin_width`` frames, see _register_in_chunks).
+    - ``template`` is the final reference image, and ``initial_template``
+      is the starting template before any registration. Comparing the two
+      is a useful diagnostic (see orbit.motion_metrics).
 
     ``output``, if given, is written into instead of an in-RAM working
-    copy -- see _setup_registration.
+    copy (see _setup_registration).
     """
     normalization = "phase" if phase_flag else None
     registered, read_source, template, initial_template, T, workers = _setup_registration(
@@ -392,17 +377,16 @@ def rigid_motion_correct(
         source = read_source if read_source is not None else registered
 
         def _process_one(t: int, chunk_template: np.ndarray, _source: np.ndarray = source) -> tuple[np.ndarray, np.ndarray]:
-            # float32 per frame -- a no-op view when _source is already
-            # the float32 working copy, but when it's the caller's raw
-            # (uint16/float32 memmap) movie -- the ``output=`` path --
-            # this bounds each worker's FFT transient to one float32
-            # frame rather than one complex128 one.
+            # One float32 frame. This is a view when _source is already the
+            # float32 working copy. When it is the caller's raw movie (a
+            # uint16 or float32 memmap, the ``output=`` path), it keeps each
+            # worker's FFT in complex64 instead of complex128.
             frame = np.asarray(_source[:, :, t], dtype=np.float32)
             shift = _estimate_shift(chunk_template, frame, upsample_factor, normalization, max_shift)
             return _apply_shift(frame, shift), shift
 
         template = _register_in_chunks(T, bin_width, workers, _process_one, registered, shifts, template)
-        read_source = None  # subsequent iterations refine `registered` in place
+        read_source = None  # later iterations refine `registered` in place
 
     return registered, shifts, template, initial_template
 
@@ -416,9 +400,10 @@ def _patch_centers(size: int, grid_size: int) -> np.ndarray:
 def _low_signal_patches(
     template: np.ndarray, y_edges: np.ndarray, x_edges: np.ndarray, min_relative_std: float
 ) -> list[tuple[int, int]]:
-    """(i, j) indices of patches whose local std in ``template`` is below
-    ``min_relative_std`` of the whole-template std -- little texture for
-    phase correlation to lock onto."""
+    """(i, j) indices of patches whose standard deviation in ``template``
+    is below ``min_relative_std`` times the whole template's standard
+    deviation. Such patches have little texture for phase correlation to
+    lock onto."""
     global_std = template.std()
     if global_std == 0:
         return []
@@ -443,7 +428,7 @@ def _estimate_patch_shift_field(
     upsample_factor: int,
     normalization: str | None,
 ) -> np.ndarray:
-    """Per-patch (dy, dx) shift estimate, each clipped to within
+    """Per-patch (dy, dx) shift estimates, each component clipped to within
     ``max_dev`` of the whole-frame ``rigid_shift``."""
     ny, nx = len(y_edges) - 1, len(x_edges) - 1
     patch_shift = np.zeros((ny, nx, 2))
@@ -461,9 +446,9 @@ def _estimate_patch_shift_field(
 def _warn_if_low_signal(
     template: np.ndarray, y_edges: np.ndarray, x_edges: np.ndarray, min_patch_contrast: float
 ) -> None:
-    """Warn about patches too low-contrast for reliable phase correlation
-    (typically blank background in sparse ROI movies). No-op if
-    ``min_patch_contrast <= 0``."""
+    """Warns about patches with too little contrast for reliable phase
+    correlation (typically blank background in sparse movies). Does
+    nothing if ``min_patch_contrast <= 0``."""
     if min_patch_contrast <= 0:
         return
     ny, nx = len(y_edges) - 1, len(x_edges) - 1
@@ -482,8 +467,9 @@ def _warn_if_low_signal(
 def _upsample_shift_field(
     patch_shift: np.ndarray, y_centers: np.ndarray, x_centers: np.ndarray, H: int, W: int
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Bilinearly upsample a coarse (ny, nx, 2) per-patch shift grid to a
-    smooth (H, W) per-pixel displacement field."""
+    """Bilinearly upsamples a coarse (ny, nx, 2) per-patch shift grid to
+    smooth (H, W) per-pixel displacement fields, returned as (disp_y,
+    disp_x)."""
     ny, nx = patch_shift.shape[:2]
     y_query = np.interp(np.arange(H), y_centers, np.arange(ny)) if ny > 1 else np.zeros(H)
     x_query = np.interp(np.arange(W), x_centers, np.arange(nx)) if nx > 1 else np.zeros(W)
@@ -508,22 +494,24 @@ def patch_motion_correct(
     max_workers: int | None = None,
     output: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Piecewise-rigid (non-rigid) motion correction (port of NoRMCorre's
-    non-rigid path): splits each frame into a ``grid_size``-ish grid of
-    patches, estimates a shift per patch (bounded to within ``max_dev`` of
-    the whole-frame rigid shift), and warps via a bilinearly-upsampled
-    per-pixel displacement field rather than NoRMCorre's overlap-blended
-    patches.
+    """Piecewise-rigid (non-rigid) motion correction, a port of
+    NoRMCorre's non-rigid path. Splits each frame into a grid of
+    non-overlapping patches about ``grid_size`` pixels on a side and
+    estimates a shift per patch (within ``max_dev`` of the whole-frame
+    rigid shift). The frame is then warped with a per-pixel displacement
+    field upsampled bilinearly from the patch shifts, instead of
+    NoRMCorre's blending of overlapping patches.
 
     ``movie`` is (H, W, T). Returns ``(registered_movie, shift_fields,
-    template, initial_template)`` -- ``shift_fields`` is (T, n_patches_y,
-    n_patches_x, 2), the coarse per-patch shifts (pre-upsampling),
-    accumulated across iterations.
+    template, initial_template)``. ``shift_fields`` is (T, n_patches_y,
+    n_patches_x, 2): the coarse per-patch shifts before upsampling, summed
+    over iterations.
 
-    ``min_patch_contrast`` (default 0.1): warns (doesn't fail) if any
-    patch's local contrast is too low for phase correlation to lock onto
-    -- pass 0 to disable. ``output``, if given, is written into instead
-    of an in-RAM working copy -- see _setup_registration.
+    ``min_patch_contrast`` (default 0.1): warns, without failing, if any
+    patch of the initial template has too little contrast for phase
+    correlation (see _low_signal_patches). Pass 0 to disable. ``output``,
+    if given, is written into instead of an in-RAM working copy (see
+    _setup_registration).
     """
     normalization = "phase" if phase_flag else None
     registered, read_source, template, initial_template, T, workers = _setup_registration(
@@ -551,7 +539,7 @@ def patch_motion_correct(
             return _apply_displacement_field(frame, disp_y, disp_x), patch_shift
 
         template = _register_in_chunks(T, bin_width, workers, _process_one, registered, shift_fields, template)
-        read_source = None  # subsequent iterations refine `registered` in place
+        read_source = None  # later iterations refine `registered` in place
 
     return registered, shift_fields, template, initial_template
 
@@ -560,9 +548,9 @@ def motion_correct(
     movie: np.ndarray, method: str = "rigid", **kwargs
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Dispatches to ``rigid_motion_correct``, ``patch_motion_correct``,
-    or ``patchwarp_motion_correct`` by name -- the single entry point
-    stage tabs/pipelines should call, so the choice of algorithm is a
-    parameter, not a different function to import."""
+    or ``patchwarp_motion_correct`` by name. Stage tabs and pipelines call
+    this one entry point, so the algorithm is a parameter instead of a
+    different function to import."""
     if method == "rigid":
         return rigid_motion_correct(movie, **kwargs)
     if method == "patch":

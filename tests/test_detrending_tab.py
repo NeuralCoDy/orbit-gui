@@ -54,11 +54,11 @@ def test_on_data_loaded_plots_the_masked_average_when_a_mask_is_set():
     mask = np.zeros((10, 10), dtype=bool)
     mask[3:7, 3:7] = True
     movie_with_junk = movie.copy()
-    movie_with_junk[~mask] = 1e6  # blank background at a wildly different, non-decaying scale
+    movie_with_junk[~mask] = 1e6  # blank background at a very different, non-decaying level
 
     state, tab = _tab_with_loaded_movie(movie_with_junk)
     state.mask = mask
-    tab.on_data_loaded()  # re-trigger the preview now that a mask is set, as a real Mask-tab commit would
+    tab.on_data_loaded()  # rerun the preview now that a mask is set, as a Mask-tab commit would
 
     plotted = tab.trace_plot.listDataItems()[0].yData
     expected = movie[mask].mean(axis=0)
@@ -66,8 +66,8 @@ def test_on_data_loaded_plots_the_masked_average_when_a_mask_is_set():
 
 
 def test_params_dialog_has_percentile_window_and_exponential_rows():
-    # 2 percentile-method rows + 2 exponential-method rows -- see
-    # _update_visible_params for hiding whichever isn't the active method.
+    # 2 percentile-method rows and 2 exponential-method rows. _update_visible_params hides
+    # the rows of the inactive method.
     _state, tab = _tab_with_loaded_movie()
     assert tab.params_dialog.form.rowCount() == 4
 
@@ -187,13 +187,12 @@ def test_commit_updates_active_data_and_pipeline():
 def _exponentially_drifting_movie(height=10, width=10, n_frames=600, seed=0):
     rng = np.random.default_rng(seed)
     t = np.arange(n_frames, dtype=np.float64)
-    # A true exponential decaying toward (near) zero, not _drifting_movie's
-    # linear ramp -- timescale scaled to n_frames (b = n_frames/4, decaying
-    # to ~e^-4 =~ 2% by the end) rather than a fixed b, since a fixed short
-    # b against a much longer trace clips to the floor below for most of
-    # the recording, corrupting fit_exponential_trend's own initial-guess
-    # regression (see that function's own docstring for the real failure
-    # this reproduced with n_frames=8000, b=150 fixed).
+    # An exponential decay toward zero, not _drifting_movie's linear ramp. The time
+    # constant scales with n_frames (b = n_frames/4, so the trace decays to about 2% by the
+    # end). A fixed short b on a much longer trace would sit at the floor below for most of
+    # the recording and corrupt fit_exponential_trend's initial-guess regression (see
+    # _initial_exponential_guess's docstring for the failure seen with n_frames=8000 and
+    # b=150).
     decay = np.exp(-t / (n_frames / 4.0))
     movie = (1.0 + rng.standard_normal((height, width, n_frames)) * 0.01) * decay[None, None, :]
     return np.clip(movie, 1e-4, None)
@@ -267,7 +266,7 @@ def test_commit_of_a_memmap_movie_covers_the_whole_movie_exponential_method(tmp_
 
     committed = state.active_data()
     assert is_memmap(committed)
-    assert committed.shape == mmap_movie.shape  # the WHOLE movie, not just the 5000-frame preview
+    assert committed.shape == mmap_movie.shape  # the whole movie, not just the 5000-frame preview
     assert np.all(np.isfinite(np.asarray(committed)))
 
     committed_trace = np.asarray(committed).mean(axis=(0, 1))
@@ -334,11 +333,11 @@ def test_commit_of_a_memmap_movie_covers_the_whole_movie_not_just_the_preview(tm
 
     committed = state.active_data()
     assert is_memmap(committed)
-    assert committed.shape == mmap_movie.shape  # the WHOLE movie, not just the 5000-frame preview
+    assert committed.shape == mmap_movie.shape  # the whole movie, not just the 5000-frame preview
     assert np.all(np.isfinite(np.asarray(committed)))
 
-    # trend covering the full movie should flatten the drift throughout,
-    # including well past the 5000-frame preview cap.
+    # A trend covering the full movie should flatten the drift everywhere, including well
+    # past the 5000-frame preview cap.
     committed_trace = np.asarray(committed).mean(axis=(0, 1))
     raw_trace = raw_movie.mean(axis=(0, 1))
     raw_drop = raw_trace[0] - raw_trace[-1]
@@ -354,9 +353,9 @@ def _drifting_volume(n_frames=200, length=6, width=6, depth=4, seed=0):
 
 
 def test_volumetric_on_data_loaded_plots_the_per_volume_average_normalized_to_volume_0():
-    # Regression test: this used to crash (AttributeError, then a pyqtgraph
-    # ValueError trying to plot a 2D depth-projected slice as a 1D trace) --
-    # see the StageTab _supports_volumetric fix this accompanies.
+    # Regression test: this crashed with an AttributeError, and then with a pyqtgraph
+    # ValueError from plotting a 2D depth-projected slice as a 1D trace. See StageTab's
+    # _supports_volumetric.
     movie = _drifting_volume()
     state = AppState()
     state.volumetric = True
@@ -422,7 +421,7 @@ def test_volumetric_commit_respects_the_mask():
     mask = np.zeros(movie.shape[1:], dtype=bool)
     mask[2:5, 2:5, 1:3] = True
     movie_with_junk = movie.copy()
-    movie_with_junk[:, ~mask] = 1e6  # never decays -- would swamp an unmasked average
+    movie_with_junk[:, ~mask] = 1e6  # never decays, and would dominate an unmasked average
 
     state = AppState()
     state.volumetric = True
@@ -439,8 +438,8 @@ def test_volumetric_commit_respects_the_mask():
     _wait(tab)
 
     committed = np.asarray(state.active_data())
-    # The masked-in region should be corrected as if the junk voxels never
-    # existed -- compare against detrending the clean movie directly.
+    # The region inside the mask should be corrected as if the junk voxels did not exist.
+    # Compare against detrending the clean movie directly.
     clean_state = AppState()
     clean_state.volumetric = True
     clean_state.load("movie.fits", movie)
@@ -485,7 +484,7 @@ def test_volumetric_commit_of_a_memmap_movie_produces_a_4d_fits_memmap(tmp_path)
 
     committed = state.active_data()
     assert is_memmap(committed)
-    assert committed.shape == mmapped.shape  # the WHOLE volume series, not just the 5000-frame preview
+    assert committed.shape == mmapped.shape  # the whole volume series, not just the 5000-frame preview
     assert np.all(np.isfinite(np.asarray(committed)))
 
     committed_trace = np.asarray(committed).mean(axis=(1, 2, 3))

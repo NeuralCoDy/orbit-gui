@@ -12,8 +12,8 @@ def _bright_blob_volume(length=30, width=30, depth=10, seed=0):
 
 
 def test_triangle_mask_on_a_genuine_3d_volume_keeps_the_blob_and_excludes_background():
-    # triangle_mask itself needs no volumetric variant -- threshold_triangle
-    # has no shape assumptions, so it already works unchanged here.
+    # triangle_mask needs no volumetric variant. threshold_triangle makes no
+    # assumption about array shape, so it works unchanged on a volume.
     volume = _bright_blob_volume()
     mask = triangle_mask(volume)
 

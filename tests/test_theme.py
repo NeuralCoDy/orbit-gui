@@ -41,12 +41,11 @@ def test_set_font_size_scale_never_produces_a_non_positive_size(qapp):
 
 
 def test_set_font_size_scale_updates_already_constructed_widgets(qapp):
-    # Regression guard: QApplication.setFont() alone only changes the
-    # default new widgets pick up -- with this app's QSS stylesheet
-    # active, an already-open GUI's existing widgets don't reliably
-    # re-derive their font from that alone (confirmed empirically before
-    # this fix: an existing QLabel's font stayed put while a freshly
-    # created one picked up the new size).
+    # Regression guard: QApplication.setFont() alone only changes the default
+    # font that new widgets use. With this app's QSS stylesheet active,
+    # widgets that already exist do not reliably update their font from it.
+    # In testing, an existing QLabel kept its old font while a newly created
+    # one got the new size.
     theme.apply_dark_theme(qapp)
     base = theme._base_font_point_size
     label = QLabel("hello")
@@ -59,9 +58,8 @@ def test_set_font_size_scale_updates_already_constructed_widgets(qapp):
 
 
 def test_apply_dark_theme_styles_checkbox_indicators_as_a_visible_blue_square():
-    # Regression guard: QCheckBox had no stylesheet rules at all, so its
-    # indicator box had no defined colors -- easy to miss against the
-    # black background.
+    # Regression guard: without QCheckBox stylesheet rules, the indicator box
+    # has no defined colors and is hard to see against the black background.
     stylesheet = theme._build_stylesheet()
     assert "QCheckBox" in stylesheet
     assert "indicator" in stylesheet
@@ -69,8 +67,8 @@ def test_apply_dark_theme_styles_checkbox_indicators_as_a_visible_blue_square():
 
 
 def test_add_legend_uses_this_theme_s_colors_not_pyqtgraph_s_own_defaults(qapp):
-    # Regression guard: pyqtgraph's own default legend box/text colors
-    # have little contrast against this app's black background.
+    # Regression guard: pyqtgraph's default legend box/text colors have
+    # little contrast against this app's black background.
     plot = pg.PlotWidget()
     legend = theme.add_legend(plot)
 
@@ -81,10 +79,9 @@ def test_add_legend_uses_this_theme_s_colors_not_pyqtgraph_s_own_defaults(qapp):
 
 @pytest.fixture(autouse=True)
 def _restore_accent():
-    # theme.ACCENT/DISABLED are genuine mutable global state (see
-    # set_accent_color) shared across every test in the whole process --
-    # restore them after each test here so a color-changing test can't
-    # leak into an unrelated one, in this file or any other.
+    # theme.ACCENT/DISABLED are mutable global state (see set_accent_color)
+    # shared by every test in the process. Restore them after each test here
+    # so a color-changing test cannot affect another test in any file.
     original_accent, original_disabled = theme.ACCENT, theme.DISABLED
     yield
     theme.ACCENT = original_accent
@@ -114,8 +111,8 @@ def test_set_accent_color_updates_pyqtgraph_s_global_foreground_config(qapp):
 
 def test_set_accent_color_updates_an_already_constructed_plot_s_axes(qapp):
     # Regression guard: pg.setConfigOption only affects NEWLY created
-    # pyqtgraph objects -- an already-open GUI's existing plots need
-    # their axis pens updated directly.
+    # pyqtgraph objects. Plots that already exist need their axis pens
+    # updated directly.
     theme.apply_dark_theme(qapp)
     plot = pg.PlotWidget()
     assert plot.getPlotItem().getAxis("bottom").pen().color().name() == theme.ACCENT
@@ -148,10 +145,9 @@ def test_set_accent_color_affects_a_plot_created_after_the_change_via_add_legend
 
 
 def test_set_accent_color_updates_an_already_constructed_plot_s_tick_number_color(qapp):
-    # Regression guard: AxisItem tracks the axis LINE/tick pen and the
-    # tick-NUMBER text pen separately -- updating only the former leaves
-    # tick labels at whatever color was in effect when the axis was
-    # first built.
+    # Regression guard: AxisItem keeps separate pens for the axis LINE/ticks
+    # and the tick-NUMBER text. Updating only the first leaves tick labels in
+    # the color in effect when the axis was built.
     theme.apply_dark_theme(qapp)
     plot = pg.PlotWidget()
     axis = plot.getPlotItem().getAxis("left")
@@ -165,8 +161,8 @@ def test_set_accent_color_updates_an_already_constructed_plot_s_tick_number_colo
 def test_set_accent_color_updates_an_already_constructed_image_view_histogram_axis(qapp):
     # Regression guard: pg.ImageView's histogram/LUT widget has its own
     # AxisItem (the intensity-scale ticks), reachable only via
-    # getHistogramWidget().item.axis -- not a pg.PlotWidget at all, so
-    # it's easy to miss when walking app.allWidgets() for PlotWidgets only.
+    # getHistogramWidget().item.axis. It is not a pg.PlotWidget, so a search
+    # of app.allWidgets() for PlotWidgets misses it.
     import numpy as np
 
     theme.apply_dark_theme(qapp)
@@ -182,10 +178,9 @@ def test_set_accent_color_updates_an_already_constructed_image_view_histogram_ax
 
 
 def test_set_accent_color_re_derives_disabled_from_the_new_accent(qapp):
-    # Regression guard: DISABLED ("grayed out" disabled buttons/
-    # checkboxes, e.g. while a stage's Apply/Commit is running) used to
-    # be a fixed independent hex, so it stayed the same blue-gray
-    # regardless of the chosen accent color.
+    # Regression guard: DISABLED (the color of grayed-out buttons/checkboxes,
+    # e.g. while a stage's Apply/Commit is running) must follow the chosen
+    # accent color, not stay a fixed blue-gray hex.
     theme.apply_dark_theme(qapp)
     original_disabled = theme.DISABLED
 
@@ -197,18 +192,18 @@ def test_set_accent_color_re_derives_disabled_from_the_new_accent(qapp):
 
 
 def test_muted_color_reproduces_the_original_accent_disabled_relationship():
-    # This theme's original, hand-picked ACCENT/DISABLED pair -- pins
-    # the 0.8/0.47 factors to that known-good relationship.
+    # The theme's original hand-picked pair was ACCENT "#61afef" -> DISABLED
+    # "#3a5a70". Pins _muted_color's 0.8/0.47 factors to the close match
+    # they produce.
     assert theme._muted_color("#61afef") == "#3b5870"
 
 
 def test_set_accent_color_updates_an_already_constructed_plot_s_title(qapp):
-    # Regression guard: pyqtgraph's LabelItem (used for both a plot's
-    # title and each legend entry -- see the next test) bakes its color
-    # into a fixed HTML string at setText() time rather than tracking it
-    # as a live, re-appliable property; re-setting pg.setConfigOption
-    # alone (or even PlotItem/LegendItem's own color setters) doesn't
-    # force the already-rendered HTML to update.
+    # Regression guard: pyqtgraph's LabelItem (used for a plot's title and
+    # for each legend entry; see the next test) writes its color into a
+    # fixed HTML string at setText() time instead of storing it as a property.
+    # Setting pg.setConfigOption again (or PlotItem/LegendItem's color
+    # setters) does not update HTML that is already rendered.
     theme.apply_dark_theme(qapp)
     plot = pg.PlotWidget(title="My Title")
     plot_item = plot.getPlotItem()
@@ -220,9 +215,9 @@ def test_set_accent_color_updates_an_already_constructed_plot_s_title(qapp):
 
 
 def test_set_accent_color_leaves_an_untitled_plot_s_title_hidden(qapp):
-    # titleLabel.text is "" when no title was ever set -- must not call
-    # setText("", ...) in that case (that would make a previously-
-    # hidden, empty title row visibly render/reserve space).
+    # titleLabel.text is "" when no title was set. setText("", ...) must not
+    # be called then, because it would make the hidden, empty title row
+    # visible and take up space.
     theme.apply_dark_theme(qapp)
     plot = pg.PlotWidget()  # no title kwarg
     assert not plot.getPlotItem().titleLabel.isVisible()
@@ -233,9 +228,9 @@ def test_set_accent_color_leaves_an_untitled_plot_s_title_hidden(qapp):
 
 
 def test_set_accent_color_updates_an_already_added_legend_s_item_labels(qapp):
-    # Regression guard: LegendItem.setLabelTextColor only updates each
-    # item's stored *option* dict (via LabelItem.setAttr), never
-    # actually re-rendering the item's already-displayed HTML.
+    # Regression guard: LegendItem.setLabelTextColor only updates each item's
+    # stored *option* dict (via LabelItem.setAttr) and never re-renders the
+    # HTML already displayed.
     theme.apply_dark_theme(qapp)
     plot = pg.PlotWidget()
     legend = theme.add_legend(plot)
@@ -249,10 +244,9 @@ def test_set_accent_color_updates_an_already_added_legend_s_item_labels(qapp):
 
 
 def test_reachable_widgets_finds_a_standalone_unparented_plot():
-    # The existing-test convention (pg.PlotWidget() with no parent) IS
-    # itself a top-level widget -- app.topLevelWidgets() alone wouldn't
-    # find it as a CHILD of anything, so _reachable_widgets must also
-    # check whether each top-level widget itself matches, not just its
+    # A pg.PlotWidget() with no parent (as in the other tests here) is itself
+    # a top-level widget, not a CHILD of one. _reachable_widgets must
+    # therefore check each top-level widget itself, not only its
     # descendants.
     plot = pg.PlotWidget()
     assert plot in theme._reachable_widgets(QApplication.instance(), pg.PlotWidget)

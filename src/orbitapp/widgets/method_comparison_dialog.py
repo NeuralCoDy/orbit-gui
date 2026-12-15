@@ -1,13 +1,9 @@
-"""Results table for the motion-correction method-comparison stage
-(MotionCorrectionTab's "Compare Methods" button) -- shows each method's
-orbit.motion_selection.rank_candidates ranking so the user can pick a
-winner, then hands its params dict back to the caller (which feeds it
-straight to MotionCorrectionTab.restore_params) rather than applying
-anything itself. The table/selection/button mechanics live in
-RankedCandidatesDialog, shared with ParameterSweepDialog -- which also
-imports MOTION_METRIC_COLUMNS/motion_metric_values below as its own
-default metric columns, since both dialogs show the same motion-
-correction metrics.
+"""Results table for MotionCorrectionTab's "Compare Methods" button. Lists each method
+ranked by orbit.motion_selection.rank_candidates so the user can pick one. The dialog
+applies nothing. The caller passes the chosen candidate's params dict to
+MotionCorrectionTab.restore_params. The table, selection and buttons live in
+RankedCandidatesDialog, shared with ParameterSweepDialog. ParameterSweepDialog also uses
+MOTION_METRIC_COLUMNS and motion_metric_values below as its default metric columns.
 """
 
 from __future__ import annotations

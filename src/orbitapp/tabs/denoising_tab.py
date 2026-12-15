@@ -1,21 +1,22 @@
 """Denoising tab: wavelet shrinkage (temporal or spatial), Gaussian
-filtering (temporal or spatial), or median filtering, via orbit.denoising.
-Residual energy fraction (how much signal was treated as noise and
-removed), the change in mean local-pixel-correlation (denoising should
-raise it, since it suppresses spatially-independent noise while
-preserving spatially-coherent signal), and how many pixels' residual
-fails a Ljung-Box whiteness test (evidence real signal, not just noise,
-was removed there) are shown alongside the images.
+filtering, median filtering (orbit.denoising) or block-wise PCA denoising
+(orbit.pca_denoise). Three QC metrics are shown next to the images:
+- the residual energy fraction (the fraction of the movie's energy removed
+  as noise);
+- the change in mean local pixel correlation, which denoising should raise
+  because it suppresses spatially independent noise and keeps spatially
+  coherent signal;
+- the number of pixels whose residual fails a Ljung-Box test. The Ljung-Box
+  test checks whether a time series is white (has no autocorrelation), so a
+  failure suggests real signal was removed at that pixel.
 
-The Ljung-Box check excludes a per-algorithm number of the residual's
-own smallest lags before testing it -- see _ljung_box_n_exclude -- since
-the residual of any temporal smoothing filter has some autocorrelation
-inherent to the filter's own reach even for pure noise input, which
-would otherwise swamp the metric with false positives unrelated to
-whether real signal was actually removed.
+Before the Ljung-Box test, the residual's smallest lags are excluded, with a
+per-algorithm count (see _ljung_box_n_exclude). The residual of any temporal
+smoothing filter is autocorrelated over the filter's width even for pure
+noise input, and these lags would otherwise flood the metric with failures
+unrelated to removed signal.
 
-Same Apply-produces-a-candidate / Commit-makes-it-active pattern as
-every StageTab -- see that module's docstring.
+Follows the StageTab Apply/Commit pattern (see stage_tab.py).
 """
 
 from __future__ import annotations
@@ -62,10 +63,9 @@ from .stage_tab import StageTab
 _WAVELETS = ("sym4", "db4", "haar", "coif2")
 _THRESHOLD_METHODS = ("bayes", "universal")
 
-# (combo box label, dispatch key) -- key is deliberately not called
-# "method", since the wavelet threshold method ("bayes"/"universal") is
-# itself passed as a same-named kwarg; a name collision there previously
-# raised a TypeError on every denoise run.
+# (combo box label, dispatch key). The key is passed as `algorithm`, not
+# `method`, because the wavelet threshold method ("bayes"/"universal") is
+# already passed as a `method` keyword argument and the two would collide.
 _ALGORITHMS = (
     ("Wavelet - Temporal (per pixel)", "wavelet_time"),
     ("Wavelet - Spatial (per frame)", "wavelet_space"),
@@ -81,9 +81,8 @@ _DENOISE_FUNCS = {
     "median": denoise_median,
     "pca": pca_denoise,
 }
-# Which ParametersDialog group each algorithm's fields belong to --
-# several algorithms can share a group (both wavelet domains use the
-# same wavelet/level/threshold fields).
+# ParametersDialog group for each algorithm's fields. Both wavelet domains
+# share one group (the same wavelet, level and threshold fields).
 _GROUP_BY_ALGORITHM = {
     "wavelet_time": "wavelet",
     "wavelet_space": "wavelet",
@@ -91,9 +90,8 @@ _GROUP_BY_ALGORITHM = {
     "median": "median",
     "pca": "pca",
 }
-# Pipeline-breadcrumb label per algorithm -- specific enough to tell
-# denoising methods apart in the header ("Load > Gaussian Denoising >
-# ...") rather than a single generic "Denoise" for all of them.
+# Pipeline-breadcrumb label per algorithm, so the header names the method
+# ("Load > Gaussian Denoising > ...") instead of a generic "Denoise".
 _PIPELINE_LABELS = {
     "wavelet_time": "Wavelet Denoising (Temporal)",
     "wavelet_space": "Wavelet Denoising (Spatial)",
@@ -101,24 +99,24 @@ _PIPELINE_LABELS = {
     "median": "Median Filtering",
     "pca": "PCA Denoising",
 }
-# Only Gaussian and Median have a literal "spatial width" parameter to
-# generalize to 3D (wavelet uses a wavelet family + level, PCA a block
-# tiling) -- see orbit.denoising_3d.
+# Only Gaussian and Median have a spatial width parameter that extends
+# directly to 3D (wavelet uses a wavelet family and level, PCA a block
+# tiling). See orbit.denoising_3d.
 _DENOISE_FUNCS_3D = {
     "gaussian": denoise_gaussian_3d,
     "median": denoise_median_3d,
 }
 
-# Parameter-sweep stage (see _run_parameter_sweep/orbit.parameter_sweep)
-# -- one spec per 2D algorithm, in each denoise function's OWN kwarg
-# names (unlike _ALGORITHM_KEYS above, which is widget-facing). "grid"
-# holds each algorithm's 2 highest-impact parameters (the warm-start
-# grid); "coordinate" holds the rest, swept one at a time in the order
-# given; "fixed" holds everything else, held constant throughout.
-# Candidate values are the user's own confirmed sweep ranges, not
-# derived from anything -- keep them in sync by hand if those ranges
-# change. block_size is fixed rather than swept so PCA's sweep never
-# needs to build a (int, int) tuple from a scalar grid value.
+# Parameter-sweep specs (see _run_parameter_sweep and
+# orbit.parameter_sweep), one per 2D algorithm, keyed by the denoise
+# function's own keyword names (not the widget names used by
+# _current_fingerprint). "grid" holds the 2 parameters with the most effect
+# on the result (searched as a full grid first); "coordinate" holds the
+# rest, swept one at a time in the order given; "fixed" is held constant.
+# The candidate values are sweep ranges the user chose by hand, so update
+# them here if those ranges change. block_size is fixed rather than swept
+# so that PCA's sweep never has to build an (int, int) tuple from a scalar
+# grid value.
 _SWEEP_SPECS = {
     "wavelet_time": {
         "grid": {"level": [3, 4, 5], "wavelet": ["sym4", "db4"]},
@@ -147,14 +145,11 @@ _SWEEP_SPECS = {
     },
 }
 
-# _SWEEP_SPECS is in each denoise function's own kwarg names, which
-# disagree with this tab's widget-facing ones for the wavelet threshold
-# method ("method" here vs. "threshold_method" on the widget/
-# restore_params side) and for every PCA field (this tab's own widgets
-# are all "pca_"-prefixed) -- translates a sweep winner's params before
-# handing them to restore_params, which expects the same widget-facing
-# schema _current_fingerprint produces. Keys not in this map (every
-# gaussian/median key) pass through unchanged.
+# Maps _SWEEP_SPECS keys (denoise-function keyword names) to the widget
+# names that _current_fingerprint produces and restore_params expects. They
+# differ for the wavelet threshold method ("method" vs. "threshold_method")
+# and for every PCA field (the widget names have a "pca_" prefix). Keys not
+# listed here (all Gaussian and median keys) are the same in both.
 _SWEEP_TO_WIDGET_KEYS = {
     "method": "threshold_method",
     "n_components": "pca_n_components",
@@ -168,9 +163,9 @@ def _sweep_params_to_widget_params(params: dict) -> dict:
     return {_SWEEP_TO_WIDGET_KEYS.get(key, key): value for key, value in params.items()}
 
 
-# Metric columns for the parameter-sweep results table (ParameterSweepDialog)
-# -- this stage's own counterpart to orbitapp.widgets.method_comparison_dialog's
-# MOTION_METRIC_COLUMNS/motion_metric_values.
+# Metric columns for the parameter-sweep results table (ParameterSweepDialog).
+# Denoising counterpart of MOTION_METRIC_COLUMNS and motion_metric_values in
+# orbitapp.widgets.method_comparison_dialog.
 DENOISING_METRIC_COLUMNS = ("Score", "Corr gain", "Ljung-Box pass rate", "Residual energy frac (info)")
 
 
@@ -185,34 +180,29 @@ def denoising_metric_values(candidate: dict) -> tuple[str, str, str, str]:
 
 
 def _ljung_box_n_exclude(algorithm: str, kwargs: dict) -> int:
-    """How many of the residual's own smallest lags to exclude before
-    testing it for whiteness. The residual of ANY temporal smoothing
-    filter has autocorrelation inherent to the filter's own reach, even
-    for pure noise input with no real signal in it at all -- confirmed
-    empirically: Gaussian temporal smoothing's residual on pure noise
-    failed the whiteness test at 100% of pixels with no exclusion.
-    Without this, the metric mostly measures "did this algorithm smooth
-    over time at all", not "did it remove real signal".
+    """Number of the residual's smallest lags to exclude before testing it
+    for whiteness. The residual of any temporal smoothing filter is
+    autocorrelated over the filter's width, even for pure noise input. In
+    tests, the residual of Gaussian temporal smoothing on pure noise failed
+    the test at every pixel with no exclusion. Without the exclusion, the
+    metric mostly measures whether the algorithm smoothed over time at all,
+    not whether it removed real signal.
 
-    Excluding roughly the filter's own reach substantially reduces that
-    false-positive rate (verified empirically for every case below), but
-    for gaussian/median it doesn't fully reach the ~5% textbook
-    baseline no matter how far out the exclusion goes -- rank-based
-    (median) and smoothing (gaussian) filters both leave a long,
-    slowly-decaying tail of real (not spurious) residual correlation
-    that a single fixed cutoff can't fully absorb, and pushing the
-    cutoff further eventually just reduces the test's own power (fewer
-    lags left to sum over). Treat this metric as comparative ("did this
-    run look worse than that one") rather than a calibrated p-value for
-    those two. _temporal_margin's own value (chunked Commit's boundary
-    margin) is reused for gaussian, since going further didn't help
-    much there (confirmed); median needed its own larger value
-    (_temporal_margin's time_window//2 barely moved the failure rate at
-    all). wavelet_time has no fixed window the same way, so this uses a
-    cruder decomposition-level-based estimate (2**level). pca and
-    wavelet_space need no exclusion -- confirmed empirically already at
-    the ~5% baseline with none, since neither leaves the same kind of
-    smoothing "leftover" in its residual."""
+    Excluding about the filter's width greatly lowers that false-positive
+    rate for every case below. For gaussian and median it still stays above
+    the nominal 5% false-positive rate however many lags are excluded. Both
+    filters leave a long, slowly decaying tail of residual correlation that
+    no fixed cutoff removes, and a larger cutoff only lowers the test's power
+    (fewer lags left to sum). For those two, use the metric to compare runs,
+    not as a calibrated p-value.
+    - gaussian: reuses _temporal_margin (the chunked-Commit boundary margin),
+      since excluding more lags did not help much.
+    - median: time_window, because _temporal_margin's time_window // 2 barely
+      changed the failure rate.
+    - wavelet_time: has no fixed window, so a rough estimate from the
+      decomposition level (2**level).
+    - pca and wavelet_space: no exclusion. Tests already gave about the 5%
+      rate, since neither leaves a smoothing remainder in its residual."""
     if algorithm == "gaussian":
         return DenoisingTab._temporal_margin(algorithm, kwargs)
     if algorithm == "median":
@@ -222,23 +212,22 @@ def _ljung_box_n_exclude(algorithm: str, kwargs: dict) -> int:
     return 0
 
 
-# "Play Residual Movie" keeps its array alive for as long as this
-# candidate is live (see StageTab._clear_stale_candidate), so on a very
-# long recording it would otherwise scale with the whole movie just for
-# a preview. Capped at this many frames instead -- below it, nothing
-# changes; a typical movie is shown in full.
+# "Play Residual Movie" keeps its array alive as long as this candidate is
+# (see StageTab._clear_stale_candidate). On a very long recording that array
+# would be as large as the whole movie just for a preview, so it is capped at
+# this many frames. A typical movie is shorter and is shown in full.
 _RESIDUAL_PREVIEW_MAX_FRAMES = 5000
 
 
 def _residual_preview_slice(n_frames: int) -> slice:
-    """The frame range "Play Residual Movie" actually shows -- the full
-    range below _RESIDUAL_PREVIEW_MAX_FRAMES, the first
-    _RESIDUAL_PREVIEW_MAX_FRAMES frames above it."""
+    """The frame range "Play Residual Movie" shows: the first
+    _RESIDUAL_PREVIEW_MAX_FRAMES frames, or all frames if there are fewer."""
     return slice(0, min(n_frames, _RESIDUAL_PREVIEW_MAX_FRAMES))
 
 
 def _run_and_assess(movie: np.ndarray, algorithm: str, **kwargs) -> dict:
-    """Runs off the GUI thread."""
+    """Worker function (runs off the GUI thread): denoises the movie and
+    computes the QC metrics."""
     denoised = _DENOISE_FUNCS[algorithm](movie, **kwargs)
     n_frames = movie.shape[-1]
     n_exclude = min(_ljung_box_n_exclude(algorithm, kwargs), default_max_lag(n_frames) - 1)
@@ -246,17 +235,15 @@ def _run_and_assess(movie: np.ndarray, algorithm: str, **kwargs) -> dict:
     preview = _residual_preview_slice(n_frames)
     residual = movie[..., preview].astype(np.float64) - denoised[..., preview].astype(np.float64)
     if preview.stop == n_frames:
-        # The preview already covers every frame -- reuse it for the
-        # whiteness test too instead of having that function build its
-        # own copy of the exact same array (see its docstring).
+        # The preview covers every frame, so the whiteness test reuses it
+        # instead of building its own copy of the same array.
         ljung_box_failed, ljung_box_total = residual_autocorrelation_failures(
             movie, denoised, n_exclude=n_exclude, residual=residual
         )
     else:
-        # The preview is a truncated subset, but the whiteness test
-        # still covers the FULL movie -- built block-at-a-time (see that
-        # function's docstring) so the preview's cap doesn't also shrink
-        # the test's own statistical scope.
+        # The preview is truncated, but the whiteness test still covers the
+        # full movie. That function builds the residual one block at a time
+        # (see its docstring).
         ljung_box_failed, ljung_box_total = residual_autocorrelation_failures(movie, denoised, n_exclude=n_exclude)
     return {
         "denoised": denoised,
@@ -271,15 +258,14 @@ def _run_and_assess(movie: np.ndarray, algorithm: str, **kwargs) -> dict:
 
 
 def _run_sweep_candidate(movie: np.ndarray, algorithm: str, corr_before: float, params: dict) -> dict:
-    """The run_candidate callback orbit.parameter_sweep.sweep_method
-    calls once per parameter combination -- ``params`` is already in
-    the denoise function's own kwarg names (see _SWEEP_SPECS), so it's
-    passed straight through with no translation. ``corr_before`` is
-    passed in rather than recomputed here, since it depends only on
-    ``movie``, which is identical across every candidate in the sweep
-    (same optimization _run_method_comparison uses for motion
-    correction's sv_before/mcm_before). Returns just the metrics;
-    sweep_method attaches "params" itself (see its own _SweepRunner)."""
+    """The run_candidate callback that orbit.parameter_sweep.sweep_method
+    calls once per parameter combination. ``params`` already uses the
+    denoise function's keyword names (see _SWEEP_SPECS), so it is passed
+    through unchanged. ``corr_before`` depends only on ``movie``, which is
+    the same for every candidate, so it is computed once by the caller (as
+    motion correction's _run_method_comparison does for sv_before and
+    mcm_before). Returns only the metrics; sweep_method adds "params" itself
+    (see its _SweepRunner)."""
     denoised = _DENOISE_FUNCS[algorithm](movie, **params)
     n_exclude = min(_ljung_box_n_exclude(algorithm, params), default_max_lag(movie.shape[-1]) - 1)
     ljung_box_failed, ljung_box_total = residual_autocorrelation_failures(movie, denoised, n_exclude=n_exclude)
@@ -293,11 +279,11 @@ def _run_sweep_candidate(movie: np.ndarray, algorithm: str, corr_before: float, 
 
 
 def _run_parameter_sweep(movie: np.ndarray, algorithm: str) -> list[dict]:
-    """Parameter-sweep stage for one already-chosen denoising algorithm:
-    a small warm-start grid over _SWEEP_SPECS[algorithm]'s 2 highest-
-    impact parameters, then a coordinate (one-at-a-time) search over the
-    rest, seeded from the grid's winner (orbit.parameter_sweep.sweep_method,
-    with orbit.denoising_selection's own ranking injected)."""
+    """Parameter sweep for one chosen denoising algorithm: a small grid over
+    the 2 "grid" parameters in _SWEEP_SPECS[algorithm], then a one-at-a-time
+    (coordinate) search over the rest, starting from the best grid point.
+    Uses orbit.parameter_sweep.sweep_method with the ranking from
+    orbit.denoising_selection."""
     corr_before = float(local_correlation_projection(movie).mean())
     spec = _SWEEP_SPECS[algorithm]
     return sweep_method(
@@ -308,12 +294,12 @@ def _run_parameter_sweep(movie: np.ndarray, algorithm: str) -> list[dict]:
 
 
 def _depth_projected_residual_3d(movie: np.ndarray, denoised: np.ndarray) -> np.ndarray:
-    """(T, L, W, D) ``movie``/``denoised`` -> the (L, W, T) max-projected
-    residual the tab plays as a movie -- computed a frame-block at a time
-    (see orbit._blocks) so a large volume never materializes a whole
-    ``movie - denoised`` array (float64 *or* float32). Same max-over-depth
-    projection as ``depth_project(movie - denoised)`` -- the projection is
-    within a single volume, so blocking the time axis doesn't change it."""
+    """(T, L, W, D) ``movie`` and ``denoised`` -> the (L, W, T) residual,
+    max-projected over depth, that the tab plays as a movie. Computed one
+    block of timepoints at a time (see orbit._blocks) so a large volume
+    never builds a whole ``movie - denoised`` array. The result equals
+    ``depth_project(movie - denoised)``, since each projection is within one
+    volume."""
     T, L, W = movie.shape[:3]
     out = np.empty((L, W, T), dtype=np.float32)
     for s in iter_axis_slices(movie.shape, axis=0):
@@ -323,14 +309,13 @@ def _depth_projected_residual_3d(movie: np.ndarray, denoised: np.ndarray) -> np.
 
 
 def _run_and_assess_3d(movie: np.ndarray, algorithm: str, **kwargs) -> dict:
-    """Volumetric (T, L, W, D) counterpart of _run_and_assess -- runs the
-    3D Gaussian/median filter, then depth-projects the movie/denoised
-    pair to (L, W, T) so the existing 2D QC pipeline (local correlation,
-    qc_trace_samples, Ljung-Box) is reused unmodified rather than
-    duplicated in 3D (see orbit._volumetric.depth_project).
-    residual_energy_fraction is dimension-agnostic (just a sum of
-    squares) and runs on the true 4D arrays directly for a faithful
-    whole-volume number, not just a projected slice."""
+    """Volumetric (T, L, W, D) counterpart of _run_and_assess. Runs the 3D
+    Gaussian or median filter, then max-projects the movie and denoised
+    result over depth to (L, W, T), so the 2D QC metrics (local correlation,
+    qc_trace_samples, Ljung-Box) are reused unchanged (see
+    orbit._volumetric.depth_project). residual_energy_fraction is a ratio of
+    sums of squares that works in any dimension, so it runs on the full 4D
+    arrays."""
     denoised = _DENOISE_FUNCS_3D[algorithm](movie, **kwargs)
     projected_before = depth_project(movie)
     projected_after = depth_project(denoised)
@@ -340,8 +325,8 @@ def _run_and_assess_3d(movie: np.ndarray, algorithm: str, **kwargs) -> dict:
     )
     preview = _residual_preview_slice(movie.shape[0])
     return {
-        "denoised": projected_after,  # (L, W, T) -- for display/metrics only
-        "denoised_3d": denoised,  # (T, L, W, D) -- the real array, for Commit
+        "denoised": projected_after,  # (L, W, T), for display and metrics only
+        "denoised_3d": denoised,  # (T, L, W, D) full array, for Commit
         "residual": _depth_projected_residual_3d(movie[preview], denoised[preview]),
         "residual_energy_fraction": residual_energy_fraction(movie, denoised),
         "corr_before": float(local_correlation_projection(projected_before).mean()),
@@ -369,7 +354,7 @@ class DenoisingTab(StageTab):
         self._sweep_worker = None
         self._sweep_algorithm_key: str | None = None
         super().__init__(state, apply_label="Apply Denoising", parent=parent)
-        self.on_modality_changed()  # reflects state.volumetric's initial value, if already set
+        self.on_modality_changed()  # apply state.volumetric's initial value, if already set
 
     def _build_controls_row(self) -> QHBoxLayout:
         self.method_combo = QComboBox()
@@ -435,20 +420,17 @@ class DenoisingTab(StageTab):
         self.panel.add_metric_widget(self.trace_grid)
 
     def _update_visible_params(self, label: str) -> None:
-        """Only the fields relevant to the selected algorithm are shown
-        in the Parameters popup -- e.g. wavelet/level/threshold method
-        stay hidden while a Gaussian or Median method is selected."""
+        """Shows only the selected algorithm's fields in the Parameters
+        popup."""
         group = _GROUP_BY_ALGORITHM[_ALGORITHM_KEYS[label]]
         self.params_dialog.show_only_group(group)
 
     def _method_tools_available(self) -> bool:
-        """Whether Sweep Parameters should be enabled right now -- mirrors
-        commit_controls' own apply-enabled condition, since the sweep only
-        covers the 2D algorithms (_SWEEP_SPECS has no volumetric entry)
-        and needs data loaded. One place for this so _on_data_reset,
-        on_modality_changed, and the worker's own finished/failed handlers
-        can't drift apart (same reasoning as MotionCorrectionTab's own
-        _method_tools_available)."""
+        """Whether Sweep Parameters should be enabled: data must be loaded
+        and not volumetric, since the sweep covers only the 2D algorithms
+        (_SWEEP_SPECS has no volumetric entry). Kept in one place so that
+        _on_data_reset, on_modality_changed and the sweep's finished and
+        failed handlers agree (as in MotionCorrectionTab)."""
         return self.state.active_data() is not None and not self.state.volumetric
 
     def _on_data_reset(self) -> None:
@@ -456,13 +438,11 @@ class DenoisingTab(StageTab):
         self.sweep_btn.setEnabled(self._method_tools_available())
 
     def _current_fingerprint(self) -> dict:
-        """Only the fields the *selected* algorithm actually uses -- e.g.
-        Gaussian never touches wavelet/level/pca_block_size/etc., so
-        recording every algorithm's own unused fields alongside it would
-        misrepresent what this commit actually ran with, both in a saved
-        session and in the "Generate Report" PDF. Shared by both the 2D
-        and volumetric paths (only gaussian/median are selectable when
-        volumetric, so this same branching already covers that case)."""
+        """Only the fields the selected algorithm uses, so a saved session
+        and the "Generate Report" PDF do not list settings the commit never
+        used (e.g. wavelet level for a Gaussian run). Shared by the 2D and
+        volumetric paths, since only Gaussian and median are selectable for
+        volumetric data."""
         algorithm = _ALGORITHM_KEYS[self.method_combo.currentText()]
         params = dict(algorithm=self.method_combo.currentText())
         if algorithm in ("wavelet_time", "wavelet_space"):
@@ -542,33 +522,30 @@ class DenoisingTab(StageTab):
         )
 
     def _disable_controls_for_background_job(self) -> None:
-        """Sweep Parameters is an independent FunctionWorker sharing
-        self.busy_bar with Apply/Commit's own worker, so only one may
-        run at a time (same reasoning as MotionCorrectionTab's own
-        version of this method)."""
+        """Sweep Parameters runs its own FunctionWorker but shares
+        self.busy_bar with the Apply/Commit worker, so only one may run at a
+        time (as in MotionCorrectionTab)."""
         self.sweep_btn.setEnabled(False)
         self.commit_controls.set_apply_enabled(False)
         self.commit_controls.set_commit_enabled(False)
 
     def _restore_controls_after_background_job(self) -> None:
-        """Inverse of _disable_controls_for_background_job -- recomputed
-        from the actual current state rather than unconditionally
-        re-enabled, so a data reset or volumetric toggle that happened
-        mid-sweep isn't overwritten once the worker finishes."""
+        """Inverse of _disable_controls_for_background_job. Each control's
+        state is recomputed from the current state rather than simply
+        re-enabled, so a data reset or volumetric toggle during the sweep
+        is respected."""
         self.sweep_btn.setEnabled(self._method_tools_available())
         self.commit_controls.set_apply_enabled(self.state.active_data() is not None)
         self.commit_controls.set_commit_enabled(self._pending_result is not None)
 
     def _sweep_parameters(self) -> None:
-        """Runs the parameter-sweep stage (_run_parameter_sweep) for
-        whichever algorithm is CURRENTLY SELECTED in the combo, in the
-        background, and shows its ranking in a ParameterSweepDialog --
-        never touches self.worker/_pending_result/Commit on its own, same
-        as MotionCorrectionTab's own version of this button. The
-        algorithm is captured now (self._sweep_algorithm_key) rather than
-        re-read from the combo once the worker finishes, so switching
-        algorithms while the sweep is running can't mislabel its own
-        results."""
+        """Runs the parameter sweep (_run_parameter_sweep) in the background
+        for the algorithm currently selected in the combo, then shows the
+        ranking in a ParameterSweepDialog. Like MotionCorrectionTab's sweep,
+        it never touches self.worker, _pending_result or Commit. The
+        algorithm is stored now (self._sweep_algorithm_key) rather than read
+        from the combo when the worker finishes, so switching algorithms
+        during the sweep cannot mislabel the results."""
         movie = self.state.active_data()
         if movie is None:
             QMessageBox.warning(self, "No data", "Load data on the Load tab first.")
@@ -609,13 +586,13 @@ class DenoisingTab(StageTab):
 
     @staticmethod
     def _temporal_margin(algorithm: str, kwargs: dict) -> int:
-        """Extra frames to read on each side of a chunk so a temporal
-        filter's edge frames aren't computed from a truncated window --
-        0 for algorithms with no temporal reach (wavelet_space, or
-        gaussian/median with their temporal parameter left at its
-        no-op default). Matches scipy.ndimage's own default truncate=4.0
-        for the Gaussian case; verified numerically identical to the
-        whole-movie result for both gaussian and median (see tests)."""
+        """Extra frames to read on each side of a chunk so that a temporal
+        filter's edge frames are not computed from a truncated window. Zero
+        for filters with no temporal extent (wavelet_space, or gaussian and
+        median with temporal width 0 or time_window 1). For Gaussian, 4 sigma
+        matches scipy.ndimage's default truncate=4.0. Tests confirm the
+        chunked result matches the whole-movie result for gaussian and
+        median."""
         if algorithm == "gaussian":
             temporal_sigma = kwargs["temporal_sigma"]
             return int(np.ceil(4 * temporal_sigma)) if temporal_sigma > 0 else 0
@@ -632,14 +609,12 @@ class DenoisingTab(StageTab):
                 "Gaussian, or Median for very large files, or turn off memory mapping on the Load tab."
             )
         if algorithm == "pca":
-            # Unlike the local-window filters below, PCA Denoising's
-            # blocks are a *global* tiling of the whole movie, blended
-            # where they overlap -- chunking Commit at any granularity
-            # other than that exact same tiling would silently diverge
-            # from what one whole-movie call produces (not just an
-            # approximation of it), and reproducing that tiling exactly
-            # would require accumulator arrays sized to the whole movie,
-            # defeating chunked Commit's entire bounded-memory point.
+            # Unlike the local-window filters below, PCA Denoising tiles the
+            # whole movie into blocks and blends them where they overlap.
+            # Chunking Commit at any other granularity would change the
+            # result, and reproducing the exact tiling would need
+            # accumulator arrays as large as the whole movie, which defeats
+            # the purpose of a bounded-memory Commit.
             raise NotImplementedError(
                 "PCA Denoising's blocks span a large, blended region of the whole movie and can't "
                 "be committed chunk-by-chunk without changing the result -- use Wavelet (Spatial), "
@@ -684,7 +659,7 @@ class DenoisingTab(StageTab):
         )
 
         qc_traces = result["qc_traces"]
-        if not self.state.volumetric:  # markers sit on the 2D before_view, hidden in 3D mode
+        if not self.state.volumetric:  # markers are on the 2D before_view, which is hidden in 3D mode
             marker_xs, marker_ys = pixels_to_data_pos(
                 self.panel.before_view.getImageItem(),
                 [s["row"] + 0.5 for s in qc_traces], [s["col"] + 0.5 for s in qc_traces],
@@ -695,21 +670,18 @@ class DenoisingTab(StageTab):
 
     # -- Volumetric (state.volumetric) path -----------------------------
     #
-    # Same branching pattern as MotionCorrectionTab: each entry point
-    # checks self.state.volumetric first, falling through to the
-    # unmodified 2D behavior above when it's off. Only Gaussian/Median
-    # have a 3D implementation (orbit.denoising_3d), so the method combo
-    # is restricted to them whenever volumetric data is in play (see
-    # on_modality_changed). Filtering always runs against the true
-    # (T, L, W, D) volume; depth_project (see _run_and_assess_3d) is only
-    # ever used to feed a display-friendly (L, W, T) projection into the
-    # existing 2D panel/metrics widgets above, unmodified.
+    # StageTab dispatches to these methods when state.volumetric is on.
+    # Only Gaussian and median have a 3D implementation
+    # (orbit.denoising_3d), so the method combo is restricted to them for
+    # volumetric data (see on_modality_changed). Filtering always runs on
+    # the full (T, L, W, D) volume. depth_project (see _run_and_assess_3d) is
+    # used only to give the 2D panel and metrics an (L, W, T) projection.
 
     def on_modality_changed(self) -> None:
-        """Reacts to the Load tab's Volumetric toggle (wired in app.py) --
-        disables Wavelet (Temporal/Spatial)/PCA (no 3D implementation
-        yet) and forces the combo onto Gaussian or Median whenever
-        volumetric data is in play."""
+        """Reacts to the Load tab's Volumetric toggle (wired in app.py). For
+        volumetric data, disables the wavelet and PCA entries (no 3D
+        implementation yet) and switches the combo to Gaussian if one of
+        them was selected."""
         volumetric = self.state.volumetric
         model = self.method_combo.model()
         for i, (_label, key) in enumerate(_ALGORITHMS):

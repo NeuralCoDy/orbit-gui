@@ -1,13 +1,13 @@
-"""Motion-correction quality metrics -- baked-in assessment for the
-Motion Correction stage, not a separate QC pass. Two families:
+"""Motion-correction quality metrics, built into the Motion Correction
+stage. Two families:
 
-- mMD / mean-correlation-to-reference / ECC, from PatchWarp (Hattori &
-  Komiyama 2022, Cell Reports Methods): correlation- and intensity-based
-  before/after scores.
-- spatiotemporal_svd: singular-value-spectrum tightening and spatial PC
-  maps -- a well-registered movie concentrates variance into fewer
-  components (steeper spectrum decay); halo/crescent shapes in the PC
-  maps are a visual sign of residual motion.
+- mMD, mean correlation to reference (mCM) and ECC, from PatchWarp
+  (Hattori & Komiyama 2022, Cell Reports Methods): before/after scores
+  based on intensity and correlation.
+- spatiotemporal_svd: the singular-value spectrum and spatial principal
+  component (PC) maps. A well-registered movie concentrates variance in
+  fewer components (faster spectrum decay). Halo or crescent shapes in
+  the PC maps are a visual sign of residual motion.
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ from ._blocks import iter_axis_slices
 
 def _downsampled_max_projection(movie: np.ndarray, bin_size: int = 50) -> np.ndarray:
     """Max-intensity projection after averaging consecutive frames in
-    groups of ``bin_size`` -- PatchWarp's noise-suppression step before
-    computing mMD."""
+    groups of ``bin_size``. This averaging is PatchWarp's noise-suppression
+    step before computing mMD."""
     height, width, n_frames = movie.shape
     n_bins = max(1, n_frames // bin_size)
     trimmed = movie[:, :, : n_bins * bin_size]
@@ -30,9 +30,10 @@ def _downsampled_max_projection(movie: np.ndarray, bin_size: int = 50) -> np.nda
 
 
 def mean_max_intensity_difference(before: np.ndarray, after: np.ndarray, bin_size: int = 50) -> float:
-    """PatchWarp's mMD: difference in the mean of (noise-suppressed)
-    max-intensity-projection images, post minus pre. More negative means
-    registration reduced spurious bright-pixel spread from motion."""
+    """PatchWarp's mMD: mean of the noise-suppressed max-intensity
+    projection after registration minus the same mean before. More
+    negative means registration reduced the spread of bright pixels caused
+    by motion."""
     pre = _downsampled_max_projection(before, bin_size)
     post = _downsampled_max_projection(after, bin_size)
     return float(post.mean() - pre.mean())
@@ -40,9 +41,8 @@ def mean_max_intensity_difference(before: np.ndarray, after: np.ndarray, bin_siz
 
 def _pearson_correlations(reference: np.ndarray, columns: np.ndarray) -> np.ndarray:
     """Pearson correlation of a flat ``reference`` vector against each
-    column of a (len(reference), n) matrix -- the one correlation
-    computation enhanced_correlation_coefficient (n=1) and
-    mean_correlation_to_reference (n=n_frames) both reduce to."""
+    column of a (len(reference), n) matrix. Used by
+    enhanced_correlation_coefficient (n=1)."""
     ref_c = reference - reference.mean()
     cols_c = columns - columns.mean(axis=0, keepdims=True)
     numer = ref_c @ cols_c
@@ -51,26 +51,26 @@ def _pearson_correlations(reference: np.ndarray, columns: np.ndarray) -> np.ndar
 
 
 def enhanced_correlation_coefficient(image_a: np.ndarray, image_b: np.ndarray) -> float:
-    """PatchWarp's ECC: normalized cross-correlation between two images,
-    invariant to bias/gain/contrast differences (mathematically Pearson
-    correlation between the flattened, mean-centered images)."""
+    """PatchWarp's ECC (enhanced correlation coefficient): the Pearson
+    correlation between the two flattened images, so it is unaffected by
+    an offset or a gain applied to either image."""
     a = image_a.ravel().astype(np.float64)
     b = image_b.ravel().astype(np.float64)
     return float(_pearson_correlations(a, b[:, None])[0])
 
 
 def mean_correlation_to_reference(movie: np.ndarray, reference: np.ndarray | None = None) -> float:
-    """PatchWarp's mCM: average per-frame ECC against a reference image.
-    ``reference`` defaults to the movie's own mean projection ("self-mCM");
-    pass e.g. a registration ``template`` for "cross-mCM". Higher means
-    frames more consistently resemble the reference (better registration).
+    """PatchWarp's mCM: the average per-frame ECC against a reference
+    image. ``reference`` defaults to the movie's mean projection
+    ("self-mCM"). Pass e.g. a registration ``template`` for "cross-mCM".
+    Higher means frames resemble the reference more consistently (better
+    registration).
 
-    The per-frame correlations are computed a frame-block at a time (see
-    orbit._blocks) and folded straight into a running sum -- the same
-    arithmetic as ``_pearson_correlations(ref, whole_movie)`` (the
-    reference is mean-centered, so ``ref_c . (col - col.mean()) ==
-    ref_c . col``), but a large (volumetric) movie never has a
-    whole-array float64 copy held at once."""
+    The per-frame correlations are computed one block of frames at a time
+    (see orbit._blocks) and added to a running sum, so a large volumetric
+    movie never needs a whole-array float64 copy. The arithmetic matches
+    ``_pearson_correlations(ref, whole_movie)``: because the reference is
+    mean-centered, ``ref_c . (col - col.mean()) == ref_c . col``."""
     n_frames = movie.shape[-1]
     if reference is None:
         reference = movie.mean(axis=-1)
@@ -96,24 +96,23 @@ def spatiotemporal_svd(movie: np.ndarray, n_components: int = 30) -> tuple[np.nd
     pixel. Returns ``(singular_values, spatial_pc_maps)``:
 
     - ``singular_values``: descending, length <= ``n_components``. A
-      tighter (faster-decaying) spectrum after motion correction means
-      variance is concentrated in fewer components -- a sign correction
-      worked; residual motion spreads variance across many components.
-    - ``spatial_pc_maps``: (H, W, k) -- the left singular vectors
-      reshaped to images. Crescent/halo shapes ringing cell bodies are a
-      visual sign of residual (uncorrected) motion.
+      faster-decaying spectrum after motion correction means variance is
+      concentrated in fewer components, a sign the correction worked.
+      Residual motion spreads variance across many components.
+    - ``spatial_pc_maps``: (H, W, k), the left singular vectors reshaped
+      to images. Crescent or halo shapes around cell bodies are a visual
+      sign of residual motion.
 
-    Uses ``scipy.sparse.linalg.svds`` (ARPACK) rather than a full SVD,
-    since only the top few components are needed and a full SVD of a
-    (H*W, T) matrix is prohibitively expensive for realistic movie sizes.
-    Stays in float64: ARPACK's iteration can fail to converge in float32
-    when ``k`` approaches ``min(shape)`` (a short movie asking for nearly
-    every component), so the narrower dtype isn't safe here -- the
-    in-place mean-centering below already halves this function's own
-    scratch (one (H*W, T) copy, not two).
+    Uses ``scipy.sparse.linalg.svds`` (ARPACK) instead of a full SVD,
+    since only the top components are needed and a full SVD of a (H*W, T)
+    matrix is too expensive for real movies. Stays in float64 because
+    ARPACK can fail to converge in float32 when ``k`` is close to
+    ``min(shape)`` (a short movie asking for nearly every component). The
+    in-place mean-centering below keeps the extra memory to one (H*W, T)
+    copy instead of two.
     """
     height, width, n_frames = movie.shape
-    flat = movie.reshape(-1, n_frames).astype(np.float64)  # .astype always copies -- safe to mutate below
+    flat = movie.reshape(-1, n_frames).astype(np.float64)  # .astype always copies, so it is safe to modify below
     flat -= flat.mean(axis=1, keepdims=True)
 
     k = min(n_components, min(flat.shape) - 1)

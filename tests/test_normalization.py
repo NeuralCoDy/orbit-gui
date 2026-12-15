@@ -11,15 +11,15 @@ def test_robust_std_matches_std_for_normal_data():
 
 def test_robust_std_resistant_to_outliers():
     x = np.concatenate([np.zeros(99), [1000.0]])
-    assert robust_std(x) < 1.0  # a plain std would be blown up by the outlier
+    assert robust_std(x) < 1.0  # a plain std would be inflated by the outlier
 
 
 def test_robust_std_accepts_a_multi_axis_tuple():
-    # orbit.denoising's wavelet shrinkage calls robust_std with a
-    # multi-axis tuple (e.g. axis=(-2, -1), reducing one subband's two
-    # spatial axes at once, keeping the batch/frame axis) -- the chunked
-    # single-axis fast path must not be taken here, since np.moveaxis
-    # can't map a 2-element axis tuple onto a single destination axis.
+    # orbit.denoising's wavelet shrinkage calls robust_std with an axis
+    # tuple (e.g. axis=(-2, -1) reduces one subband's two spatial axes and
+    # keeps the frame axis). The chunked single-axis fast path must not run
+    # here, because np.moveaxis cannot map a 2-element axis tuple onto one
+    # destination axis.
     rng = np.random.default_rng(0)
     x = rng.random((5, 8, 6)) * 100
 
@@ -47,8 +47,8 @@ def test_normalize_movie_pixelwise_min_centering():
 
 
 def test_normalize_movie_pixelwise_median_centering_matches_plain_numpy_across_a_chunk_boundary():
-    # H=340 spans multiple chunked_median blocks (150-pixel cap) -- confirms
-    # the chunked pixel-wise median baseline matches an unchunked np.median.
+    # H=340 spans several chunked_median blocks (150-pixel cap). Checks that
+    # the chunked per-pixel median baseline matches an unchunked np.median.
     rng = np.random.default_rng(2)
     movie = rng.random((340, 3, 11)) * 100
     result = normalize_movie(movie, center=True, normalize=False, center_baseline="median", pixel_center=True)

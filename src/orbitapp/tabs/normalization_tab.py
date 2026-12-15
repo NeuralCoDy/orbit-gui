@@ -1,13 +1,12 @@
-"""Normalization tab: centering + scale normalization (a Delta-F/F-style
-transform, orbit.normalization.normalize_movie), with before/after
-summary statistics shown alongside the images, plus a qualitative check
-of each pixel's value histogram at a handful of auto-picked signal/noise
-locations. Before/after are plotted as separate, side-by-side histograms
-rather than overlaid, since normalization can shift value ranges by
-orders of magnitude.
+"""Normalization tab: subtracts a baseline (centering) and divides by a second
+baseline statistic (e.g. a robust standard deviation), a Delta-F/F-style
+transform (orbit.normalization.normalize_movie). Shows before/after summary
+statistics next to the images, and pixel-value histograms at a few
+automatically picked signal and noise locations. The before and after
+histograms are separate side-by-side plots rather than overlaid, since
+normalization can change the value range by orders of magnitude.
 
-Same Apply-produces-a-candidate / Commit-makes-it-active pattern as
-every StageTab -- see that module's docstring.
+Follows the StageTab Apply/Commit pattern (see stage_tab.py).
 """
 
 from __future__ import annotations
@@ -42,7 +41,8 @@ _STAT_LINE_STYLES = {"mean": Qt.PenStyle.SolidLine, "median": Qt.PenStyle.DashLi
 
 
 def _run_and_assess(movie: np.ndarray, **kwargs) -> dict:
-    """Runs off the GUI thread."""
+    """Worker function (runs off the GUI thread): normalizes the movie and
+    computes the summary statistics and QC histograms."""
     normalized = normalize_movie(movie, **kwargs)
     qc_traces = qc_trace_samples(movie, normalized)
     for sample in qc_traces:
@@ -60,23 +60,19 @@ def _plot_histogram(plot: pg.PlotWidget, hist: dict, color: str) -> None:
     edges = hist["edges"]
     centers = (edges[:-1] + edges[1:]) / 2
     plot.addItem(pg.BarGraphItem(x=centers, height=hist["counts"], width=(edges[1] - edges[0]) * 0.9, brush=color))
-    legend = plot.plotItem.legend  # from QCPlotGrid's own add_legend=True default -- see qc_panel.py
+    legend = plot.plotItem.legend  # created by QCPlotGrid's add_legend=True default (see qc_panel.py)
     for stat, style in _STAT_LINE_STYLES.items():
         pen = pg.mkPen(color, style=style, width=1.5)
         line = pg.InfiniteLine(pos=hist[stat], angle=90, pen=pen)
         plot.addItem(line)
         if legend is not None:
-            # NOT legend.addItem(line, stat) -- pyqtgraph's LegendItem
-            # assumes every entry is a PlotDataItem/BarGraphItem/
-            # ScatterPlotItem (all of which carry an `.opts` dict);
-            # InfiniteLine has no `.opts` at all. That's not a subtle
-            # edge case: a minimal repro (one InfiniteLine added to a
-            # legend, then rendered once) segfaults immediately --
-            # LegendItem's paint() does `self.item.opts` unconditionally,
-            # an AttributeError that a Qt paintEvent can't recover from.
-            # A standalone PlotDataItem with the same pen, never added to
-            # the plot itself, gives the legend swatch something with a
-            # real `.opts` to read, with an identical-looking line.
+            # Do not use legend.addItem(line, stat). pyqtgraph's LegendItem
+            # assumes every entry has an `.opts` dict (PlotDataItem,
+            # BarGraphItem, ScatterPlotItem), and InfiniteLine has none.
+            # LegendItem.paint() reads `self.item.opts` unconditionally, and
+            # that AttributeError inside a Qt paintEvent crashes the app on
+            # the first render. A PlotDataItem with the same pen, never added
+            # to the plot, gives the legend an identical-looking swatch.
             legend.addItem(pg.PlotDataItem(pen=pen), stat)
 
 
@@ -137,10 +133,10 @@ class NormalizationTab(StageTab):
             plots_per_sample=2, sub_labels=["Before", "After"],
             xlabel="pixel value", ylabel="count",
         )
-        # Every "Before" plot shares one x-axis, every "After" plot shares
-        # another -- directly comparable within a column (before/after can
-        # differ wildly in scale from each other, which is why they're
-        # separate plots rather than overlaid in the first place).
+        # All "Before" plots share one x-axis and all "After" plots share
+        # another, so plots are directly comparable within a column. The two
+        # columns are not linked because their value ranges can differ by
+        # orders of magnitude.
         rows = self.hist_grid.left_rows + self.hist_grid.right_rows
         for column in range(2):
             plots_in_column = [row[column] for row in rows]
@@ -152,11 +148,10 @@ class NormalizationTab(StageTab):
         self._location_markers.clear()
 
     def _current_fingerprint(self) -> dict:
-        """center_baseline/pixel_center only matter when center is on
-        (same for norm_baseline/pixel_norm and normalize) -- recording
-        them while that toggle is off would misrepresent what this
-        commit actually ran with, both in a saved session and in the
-        "Generate Report" PDF."""
+        """center_baseline and pixel_center only matter when center is on,
+        and norm_baseline and pixel_norm only when normalize is on. They are
+        left out when their toggle is off, so a saved session and the
+        "Generate Report" PDF do not list settings the commit never used."""
         center = self.center_check.isChecked()
         normalize = self.normalize_check.isChecked()
         params = dict(center=center, normalize=normalize)
@@ -205,14 +200,13 @@ class NormalizationTab(StageTab):
 
     def _chunked_commit(self, source: np.ndarray, output_path: Path) -> np.ndarray:
         kwargs = self._kwargs()
-        # Baselines (median/mode/robuststd are whole-time-axis per-pixel
-        # statistics -- not exactly computable from streamed chunks
-        # without keeping every value) are fit once from the same
-        # <=5000-frame preview Apply already ran against, then applied
-        # as a fixed transform to every chunk of the full movie. This
-        # matches the preview's own result exactly for that sample, and
-        # is the same "fit on the 5000-frame sample" approximation used
-        # for the preview itself -- not a further approximation on top.
+        # Baselines such as median, mode and robuststd are per-pixel
+        # statistics over the whole time axis, which cannot be computed
+        # exactly from streamed chunks without keeping every value. They are
+        # therefore fit once on the same preview (at most 5000 frames) that
+        # Apply used, then applied as a fixed transform to every chunk of the
+        # full movie. On the preview frames this reproduces Apply's result
+        # exactly, so it adds no approximation beyond the one Apply makes.
         preview = preview_slice(source)
         baselines = compute_baselines(
             preview, center=kwargs["center"], normalize=kwargs["normalize"],

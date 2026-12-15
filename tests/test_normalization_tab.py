@@ -27,8 +27,8 @@ def test_before_histograms_share_one_x_axis_and_after_histograms_share_another()
     before_plots = [row[0] for row in rows]
     after_plots = [row[1] for row in rows]
 
-    # every "Before" plot (past the first, which is the link target) follows
-    # the first Before plot's x-axis -- not any "After" plot's.
+    # every "Before" plot after the first follows the first Before plot's
+    # x-axis, not any "After" plot's.
     for plot in before_plots[1:]:
         assert _x_link_target(plot) is before_plots[0].getViewBox()
 
@@ -50,16 +50,14 @@ def test_histogram_plot_legend_labels_the_mean_median_mode_lines():
 
 
 def test_histogram_plot_legend_renders_without_crashing():
-    # Regression test for a real, reproducible segfault: _plot_histogram
-    # used to add its InfiniteLine stat markers directly to the legend
-    # (legend.addItem(line, stat)). pyqtgraph's LegendItem assumes every
-    # entry is a PlotDataItem/BarGraphItem/ScatterPlotItem (all of which
-    # carry an `.opts` dict) -- InfiniteLine has no `.opts` at all, so the
-    # instant Qt actually painted that legend swatch, LegendItem.paint()'s
-    # unconditional `self.item.opts` raised an AttributeError a Qt
-    # paintEvent can't recover from, crashing the whole process. Merely
-    # checking legend.items (as the test above does) never renders
-    # anything, so it can't catch this -- only an actual paint can.
+    # Regression test for a reproducible segfault. Adding the InfiniteLine
+    # stat markers directly to the legend (legend.addItem(line, stat)) crashes
+    # the process on paint. pyqtgraph's LegendItem assumes every entry is a
+    # PlotDataItem/BarGraphItem/ScatterPlotItem, all of which have an `.opts`
+    # dict. InfiniteLine has no `.opts`, so LegendItem.paint()'s access to
+    # `self.item.opts` raises an AttributeError inside a Qt paintEvent, which
+    # kills the process. Checking legend.items (as the test above does)
+    # renders nothing, so only an actual paint catches this.
     from PySide6.QtGui import QPainter, QPixmap
 
     tab = NormalizationTab(AppState())
@@ -72,7 +70,7 @@ def test_histogram_plot_legend_renders_without_crashing():
     pixmap = QPixmap(plot.size())
     painter = QPainter(pixmap)
     try:
-        plot.render(painter)  # a real paint -- this segfaulted the whole process pre-fix, not just raised
+        plot.render(painter)  # a real paint; the bug segfaulted the process here instead of raising
     finally:
         painter.end()
 
@@ -120,7 +118,7 @@ def test_apply_with_changed_parameters_does_not_prompt(monkeypatch):
     state, tab = _tab_with_loaded_movie()
     movie = state.active_data()
     tab._last_run = _fingerprint(tab, movie)
-    tab.norm_baseline_combo.setCurrentText("max")  # was "robuststd" by default -- now different
+    tab.norm_baseline_combo.setCurrentText("max")  # default is "robuststd", so this changes it
 
     prompted = []
     monkeypatch.setattr("orbitapp.tabs.stage_tab.confirm_recompute", lambda *a, **k: prompted.append(1) or False)
@@ -146,10 +144,10 @@ def test_restore_params_sets_widgets_from_a_saved_fingerprint():
 
 
 def test_restore_params_still_sets_widgets_even_when_the_toggle_ends_up_off():
-    # restore_params applies every key given regardless -- so re-enabling
-    # center/normalize later picks up the restored baseline/pixel choices
-    # -- even though _current_fingerprint() itself won't report them back
-    # while the toggle is off (see the next test).
+    # restore_params applies every key it is given, so re-enabling
+    # center/normalize later picks up the restored baseline/pixel choices.
+    # _current_fingerprint() does not report them while the toggle is off
+    # (see the next test).
     _state, tab = _tab_with_loaded_movie()
     saved = dict(
         center=False, center_baseline="median", pixel_center=True,
@@ -167,8 +165,8 @@ def test_restore_params_still_sets_widgets_even_when_the_toggle_ends_up_off():
 def test_current_fingerprint_omits_baseline_choices_when_their_toggle_is_off():
     # Regression guard: recording center_baseline/pixel_center (or
     # norm_baseline/pixel_norm) while center (or normalize) is off would
-    # misrepresent what a commit actually ran with, both in a saved
-    # session and in the "Generate Report" PDF.
+    # misstate what a commit ran with, in both a saved session and the
+    # "Generate Report" PDF.
     _state, tab = _tab_with_loaded_movie()
     tab.center_check.setChecked(False)
     tab.normalize_check.setChecked(False)

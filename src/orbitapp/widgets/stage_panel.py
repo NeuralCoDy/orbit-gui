@@ -1,22 +1,17 @@
-"""Reusable layout for pipeline-stage tabs: before/after images on top,
-a metrics row (numbers/plots) underneath -- metrics get the full window
-width rather than being squeezed into a sidebar. Every stage tab should
-embed a StagePanel rather than rolling its own arrangement.
+"""Reusable layout for pipeline-stage tabs: before/after images on top and a metrics row
+(numbers or plots) underneath, so the metrics get the full window width. Every stage tab
+should embed a StagePanel instead of building its own layout.
 
-Each image also gets a "Play Movie" button (alongside pg.ImageView's own
-ROI/Menu buttons) that pops up the full (H, W, T) movie behind that
-projection in a MovieSliderWidget -- set via set_before_movie/
-set_after_movie, since the panel itself only ever displays a single 2D
-projection (e.g. a mean image), not the movie. add_extra_movie_button
-adds another such button/movie slot, placed next to (not below)
-``column``'s existing Play Movie button, each splitting the row's width
-evenly -- for a stage with a movie worth previewing besides its own
-before/after image (e.g. Denoising's residual).
+The panel shows one 2D projection per image (e.g. a mean image). Below each image, a
+"Play Movie" button opens the full (H, W, T) movie behind it in a MovieSliderWidget. The
+movies are set with set_before_movie and set_after_movie. add_extra_movie_button adds
+another movie button next to a column's Play Movie button (the buttons share the row's
+width equally), for a stage with another movie worth previewing (e.g. Denoising's
+residual).
 
-For volumetric (T, L, W, D) data each column swaps its 2D ImageView for
-a drag-rotatable 3D VolumeView (see set_volumetric): the time-mean
-volume in perspective rather than a flat depth projection. Play Movie
-buttons are hidden in that mode -- the 3D view is the viewer.
+For volumetric data each column replaces its 2D ImageView with a 3D VolumeView that can
+be rotated by dragging (see set_volumetric). It shows the time-mean volume in perspective.
+Play Movie buttons are hidden in that mode.
 """
 
 from __future__ import annotations
@@ -85,12 +80,9 @@ class StagePanel(QWidget):
         self.metrics_row.addWidget(widget)
 
     def add_extra_movie_button(self, column: str, key: str, label: str) -> None:
-        """Adds another independently-playable movie slot, with its own
-        button placed next to ``column``'s ("before" or "after")
-        existing Play Movie button (each splits the row's width evenly)
-        -- for a stage with a movie worth previewing besides its own
-        before/after image. Populate it via set_movie(key, ...); title
-        bar of its popout is just ``label``."""
+        """Adds another movie slot ``key`` with its own button, labeled ``label``, next to the
+        Play Movie button of ``column`` ("before" or "after"). Fill it with
+        set_movie(key, ...). The popout window title uses ``label``."""
         self._movies[key] = None
         self._players[key] = None
         self._titles[key] = label
@@ -102,9 +94,9 @@ class StagePanel(QWidget):
     # -- volumetric mode --------------------------------------------------
 
     def set_volumetric(self, enabled: bool) -> None:
-        """Switch both columns between the 2D ImageView (``False``) and
-        the 3D VolumeView (``True``). Play Movie buttons are hidden in 3D
-        mode. Safe to call repeatedly / on every data load."""
+        """Switches both columns between the 2D ImageView (``False``) and the 3D VolumeView
+        (``True``). Play Movie buttons are hidden in 3D mode. Leaving 3D mode clears both
+        volumes. Safe to call repeatedly, e.g. on every data load."""
         self._volumetric = enabled
         index = 1 if enabled else 0
         for key in ("before", "after"):
@@ -136,17 +128,11 @@ class StagePanel(QWidget):
         self.set_movie("after", movie)
 
     def clear_candidate_movies(self) -> None:
-        """Releases every movie reference that belongs to the last Apply
-        candidate: the "after" slot (2D and, for volumetric data, its 3D
-        volume) plus any extra slot a stage registered via
-        add_extra_movie_button, e.g. Denoising's residual movie. Without
-        the extra-slot part, a stage like Denoising kept its full-size
-        residual movie alive forever after the very first Apply, even
-        once the pipeline had moved past it -- the same kind of leak
-        StageTab._clear_stale_candidate already fixed for "after", just
-        missed for a slot added later. "before" is deliberately left
-        alone here: it previews the current INPUT movie, not a
-        candidate, and stays valid until the next on_data_loaded."""
+        """Releases every movie that belongs to the last Apply candidate: the "after" movie
+        and 3D volume, plus every extra slot added with add_extra_movie_button (e.g.
+        Denoising's residual movie). Otherwise those full-size movies would stay in memory
+        after the pipeline moved on. "before" is kept because it previews the current input
+        movie, not a candidate, and stays valid until the next on_data_loaded."""
         self.set_after_movie(None)
         self.set_after_volume(None)
         for key in self._extra_movie_keys:
@@ -156,9 +142,9 @@ class StagePanel(QWidget):
         movie = self._movies[key]
         if movie is None:
             return
-        # preview_slice caps a memmap-backed movie to its first 5000
-        # frames -- show_movie's full-array histogram scan would
-        # otherwise force a full read of an otherwise-still-lazy movie.
+        # preview_slice limits a memory-mapped (disk-backed) movie to its first 5000 frames.
+        # Otherwise show_movie's histogram over the whole array would read the whole movie
+        # from disk.
         self._players[key] = show_movie_popout(
             self._players[key], preview_slice(movie), f"Movie Player - {self._titles[key]}"
         )

@@ -1,12 +1,13 @@
-"""Load tab: browse a movie file/folder; a sidebar shows load controls,
-a busy indicator, and a human-readable summary, and a large embedded
-MovieSliderWidget (bundled with the roiapp distribution) shows the
-movie itself once loaded. Data projections live in their own "Data
-Projections" tab (projections_tab.py).
+"""Load tab: browse to a movie file or folder. A sidebar holds the load
+controls, a busy indicator and a summary of the loaded movie. A large
+embedded MovieSliderWidget (bundled with the roiapp distribution) shows the
+movie once loaded, or a 3D VolumeView for volumetric data. Data projections
+are in their own tab (projections_tab.py).
 
-Loading runs in a background FunctionWorker -- some formats (a folder of
-many TIFFs, non-memmap-able stacks) take well over the 2-second bar for
-showing a busy indicator, and the GUI must stay responsive regardless.
+Loading runs in a background FunctionWorker because some formats (a folder
+of many TIFFs, stacks that cannot be memory-mapped) take well over the
+2 seconds after which the app shows a busy indicator, and the GUI must stay
+responsive.
 """
 
 from __future__ import annotations
@@ -36,10 +37,9 @@ from ..volumetric_io import load_volumetric_tiff_folder
 from ..widgets import BusyBar, VolumetricLoadDialog, VolumeView, confirm_recompute, show_movie_popout
 from ..workers import FunctionWorker, run_worker
 
-# (AppState field name, checkbox display label) -- field names must stay
-# valid Python identifiers (see AppState.modality_modifiers, which reads
-# them back via getattr), so the somatic toggles need an explicit label
-# here rather than the plain name.capitalize() every other toggle uses.
+# (AppState field name, checkbox label). Field names must be valid Python
+# identifiers (AppState.modality_modifiers reads them with getattr), so each
+# toggle has an explicit label (e.g. "1P-Somatic" for somatic_1p).
 _MODALITY_TOGGLES = (
     ("dendrites", "Dendrites"),
     ("axons", "Axons"),
@@ -83,11 +83,12 @@ class LoadTab(QWidget):
         )
         sidebar_layout.addWidget(self.mmap_check)
 
-        # Data-modality toggles: describe the *kind* of dataset being
-        # analyzed. Purely informational for now -- they only label the
-        # header's "Current pipeline:" caption (see AppState.
-        # modality_modifiers) -- a later, larger change will make these
-        # actually affect processing.
+        # Data-modality toggles: describe the kind of dataset being analyzed.
+        # They label the header's "Current pipeline:" caption and the report
+        # (see AppState.modality_modifiers). The somatic, dendrite, axon and
+        # widefield toggles also drive Source Extraction's method-mismatch
+        # warning. Volumetric switches folder loading to the volumetric path
+        # and the stage tabs to their volumetric algorithms.
         self._modality_checks: dict[str, QCheckBox] = {}
         for name, label in _MODALITY_TOGGLES:
             check = QCheckBox(label)
@@ -147,10 +148,9 @@ class LoadTab(QWidget):
         self._begin_load(path, "Loading default dataset (downloading if needed)...", orbitapp_io.load_default_dataset)
 
     def _begin_load(self, path: str, message: str, fn, *args) -> None:
-        """Shared by every "load a movie" action -- skips redoing the
-        work (after confirming) if this exact path is already the active
-        dataset, since re-downloading/re-reading it would just reproduce
-        what's already loaded."""
+        """Shared by every "load a movie" action. If this exact path is
+        already the active dataset, asks for confirmation first, since
+        loading it again would only reproduce the loaded data."""
         if self.state.data_path == path and not confirm_recompute(self, f"'{path}' is already loaded."):
             return
         self._pending_path = path
@@ -169,14 +169,12 @@ class LoadTab(QWidget):
         self.info_label.setText(format_movie_summary(path, movie))
 
         # show_movie() computes a full pixel histogram for its contrast
-        # controls -- a genuine ~seconds-scale cost on a large movie, and
-        # it has to run synchronously here (Qt widgets aren't safe to
-        # touch off the GUI thread), so at least say what's happening
-        # rather than freezing silently after "Loading" disappears.
-        # preview_slice caps this to the first 5000 frames when the
-        # movie is memmap-backed and longer than that, so the histogram
-        # (and every other full-array scan show_movie does) stays bounded
-        # instead of forcing a full read of an otherwise-still-lazy movie.
+        # controls, which takes seconds on a large movie. It must run here on
+        # the GUI thread (Qt widgets are not safe to touch from other
+        # threads), so the busy bar says what is happening instead of the
+        # GUI freezing silently. preview_slice caps a memmap movie to its
+        # first 5000 frames, so show_movie's full-array scans do not read the
+        # whole movie from disk.
         self.busy_bar.set_message(f"Rendering movie viewer for {path}...")
         QApplication.processEvents()
         self._view_stack.setCurrentWidget(self.movie_view)
@@ -203,13 +201,12 @@ class LoadTab(QWidget):
         self.modality_changed.emit()
 
     def _load_volumetric_folder(self, path: str) -> None:
-        """A totally separate load path from _load/_begin_load/_on_loaded
-        above -- deliberately not routed through any of them, since
-        those assume a (H, W, T) movie throughout (format_movie_summary,
-        preview_slice, and MovieSliderWidget.show_movie would all break
-        or silently misbehave on a (T, L, W, D) volumetric array). Only
-        reachable when self.state.volumetric is on (see _browse_folder);
-        the existing folder-load path is completely unaffected."""
+        """Load path for a volumetric TIFF folder, separate from
+        _load/_begin_load/_on_loaded. Those assume an (H, W, T) movie
+        throughout, and format_movie_summary, preview_slice and
+        MovieSliderWidget.show_movie would fail or misbehave on a
+        (T, L, W, D) array. Only used when self.state.volumetric is on (see
+        _browse_folder)."""
         dialog = VolumetricLoadDialog(self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -243,7 +240,7 @@ class LoadTab(QWidget):
         self.busy_bar.stop(f"Loaded {path}.")
         for btn in self._browse_buttons:
             btn.setEnabled(True)
-        self.view_movie_btn.setEnabled(False)  # the 2D movie popout can't show a volume
+        self.view_movie_btn.setEnabled(False)  # the 2D movie popout cannot show a volume
         self.data_loaded.emit()
 
     def _on_failed(self, message: str) -> None:

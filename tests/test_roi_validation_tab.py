@@ -119,7 +119,7 @@ def test_go_to_next_and_prev_unclassified():
     tab.go_to_next_unclassified()
     assert tab.this_cell == 1  # cell 1 is still fully unclassified
 
-    # cell 0 is no longer unclassified, so there's nowhere earlier to go
+    # cell 0 is no longer unclassified, so there is nowhere earlier to go
     tab.go_to_prev_unclassified()
     assert tab.this_cell == 1
 

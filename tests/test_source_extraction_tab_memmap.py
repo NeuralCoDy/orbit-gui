@@ -1,6 +1,5 @@
-"""Memmap-specific SourceExtractionTab coverage -- separate from
-test_source_extraction_tab.py since these need real memmapped movies on
-disk rather than plain in-RAM arrays.
+"""SourceExtractionTab tests that need real memmapped movies on disk instead
+of in-RAM arrays. The in-RAM tests are in test_source_extraction_tab.py.
 """
 
 import numpy as np
@@ -48,7 +47,7 @@ def test_correlation_image_uses_a_bounded_preview_for_a_memmap_movie(tmp_path):
     _wait(tab)
 
     assert tab._corr_image is not None
-    assert tab._corr_image.shape == (30, 30)  # spatial shape unaffected -- only T was capped internally
+    assert tab._corr_image.shape == (30, 30)  # spatial shape unaffected; only T was capped internally
 
 
 def test_whole_fov_cnmf_is_refused_for_a_memmap_movie_without_patch_based_checked(tmp_path, monkeypatch):
@@ -146,9 +145,9 @@ def test_pca_ica_on_a_memmap_movie_uses_a_bounded_preview_and_commit_reextracts_
 
 
 def test_correlation_based_rois_are_unaffected_by_memmap_reextraction(tmp_path):
-    # Correlation-based traces are already computed from the true full
-    # movie (never preview-capped) -- commit-time re-extraction should
-    # reproduce the identical value, not change it.
+    # Correlation-based traces are already computed from the full movie
+    # (never preview-capped), so re-extraction at commit should reproduce
+    # them exactly.
     path, movie = _memmapped_movie(tmp_path)
     state = AppState()
     state.load(str(path), movie)
@@ -300,6 +299,6 @@ def test_non_memmap_movie_commit_skips_the_reextraction_worker(tmp_path):
     _wait(tab)
     tab._candidates[0].status = "accepted"
 
-    tab._commit()  # must commit synchronously -- no worker involved
+    tab._commit()  # must commit synchronously, with no worker
 
     assert len(state.rois) == 1

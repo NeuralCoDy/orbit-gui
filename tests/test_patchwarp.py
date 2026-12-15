@@ -27,9 +27,9 @@ def test_patchwarp_shapes_and_finite():
 
 
 def test_patchwarp_corrects_local_shear_better_than_rigid_alone():
-    # Same local-shear scenario as the piecewise-rigid test: rigid alone
-    # can only fit the frame-average shift, patchwarp's per-patch affine
-    # fit should measurably outperform it in every spatial region.
+    # Same local-shear scenario as the piecewise-rigid test. Rigid alone can
+    # only fit the frame-average shift. PatchWarp's per-patch affine fit
+    # should do measurably better in every spatial region.
     rng = np.random.default_rng(1)
     H, W, T = 60, 60, 10
 

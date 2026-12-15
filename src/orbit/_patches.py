@@ -1,35 +1,31 @@
-"""Overlapping spatial(/temporal) patch tiling, shared by every method
-that splits a movie into bounded chunks and reassembles the result
-afterward (patch-based CNMF, PCA denoising -- GraFT uses its own
-``graft.construct_patches`` instead, since that's part of its own
-package's public API).
+"""Overlapping patch tiling in space (and optionally time), shared by the
+methods that split a movie into bounded chunks and reassemble the result
+(patch-based CNMF, PCA denoising, volumetric GraFT). 2D GraFT uses
+``graft.construct_patches`` from the graft package instead.
 """
 
 from __future__ import annotations
 
 
 def patch_bounds_1d(size: int, patch_extent: int, overlap: int) -> list[int]:
-    """Start offsets of overlapping patches of length ``patch_extent``
-    tiling ``[0, size)`` -- the last one is pulled back to end exactly at
-    ``size`` (rather than running past it) so every pixel is covered by
-    at least one patch, matching however unevenly `size` divides. When
-    the regular stride already lands within half a stride of that edge
-    position, the last regular start is shifted to the edge instead of
-    an extra patch being appended there -- otherwise a small remainder
-    (e.g. tiling 256px with a 100px/25px-overlap patch leaves a 6px
-    remainder) adds a near-duplicate patch just a few pixels over from
-    the previous one, close to doubling total patch coverage for
-    negligible extra frame coverage."""
+    """Start offsets of overlapping patches of length ``patch_extent`` that
+    tile ``[0, size)``.
+
+    The last patch ends exactly at ``size`` (instead of running past it),
+    so every pixel is covered however unevenly ``size`` divides. When the
+    last regular start is within half a stride of that edge position, it
+    is moved to the edge instead of adding one more patch. Otherwise a
+    small remainder (e.g. tiling 256 px with 100 px patches and 25 px
+    overlap leaves 6 px) would add a near-duplicate patch a few pixels from
+    the previous one, adding a whole patch of work to cover a few pixels."""
     if size <= patch_extent:
         return [0]
     stride = max(1, patch_extent - overlap)
     starts = list(range(0, size - patch_extent + 1, stride))
     edge = size - patch_extent
     if starts[-1] != edge:
-        # Shifting (rather than appending) only when there's already a
-        # second-to-last start to keep the near-0 edge covered -- if
-        # starts is just [0], shifting it away from 0 would leave [0,
-        # edge) uncovered entirely, since nothing else covers that end.
+        # Shift only when there is a second-to-last start. If starts is
+        # just [0], moving it to the edge would leave [0, edge) uncovered.
         if len(starts) > 1 and edge - starts[-1] < stride / 2:
             starts[-1] = edge
         else:
@@ -50,12 +46,11 @@ def make_patches_2d(
 def make_patches_3d(
     length: int, width: int, depth: int, patch_size: tuple[int, int, int], overlap: int
 ) -> list[tuple[int, int, int, int, int, int]]:
-    """(l0, l1, w0, w1, d0, d1) bounds of every patch tiling a true 3D
-    space (length, width, depth) -- the 3-spatial-axis analog of
-    make_patches_2d, for GraFT's volumetric patches (which need the
-    whole time series per patch, unlike make_blocks_3d below, which
-    tiles a 2D image *and* time for methods that also bound how many
-    frames one chunk covers)."""
+    """(l0, l1, w0, w1, d0, d1) bounds of every patch tiling a 3D volume
+    (length, width, depth). The three-spatial-axis version of
+    make_patches_2d, used for GraFT's volumetric patches, which keep the
+    whole time series. make_blocks_3d below instead tiles a 2D image and
+    time."""
     patch_l, patch_w, patch_d = min(patch_size[0], length), min(patch_size[1], width), min(patch_size[2], depth)
     l_starts = patch_bounds_1d(length, patch_l, overlap)
     w_starts = patch_bounds_1d(width, patch_w, overlap)
@@ -79,10 +74,8 @@ def make_blocks_3d(
 ) -> list[tuple[int, int, int, int, int, int]]:
     """(row0, row1, col0, col1, t0, t1) bounds of every block tiling
     (height, width, n_frames), overlapping by ``spatial_overlap`` in row
-    and column and ``temporal_overlap`` in time -- the 3D generalization
-    of make_patches_2d, for methods (PCA denoising) that also need to
-    bound how many frames one chunk covers, not just its spatial
-    extent."""
+    and column and ``temporal_overlap`` in time. For methods (PCA
+    denoising) that also limit how many frames one chunk covers."""
     block_h, block_w = min(block_size[0], height), min(block_size[1], width)
     block_t = min(block_frames, n_frames)
     row_starts = patch_bounds_1d(height, block_h, spatial_overlap)

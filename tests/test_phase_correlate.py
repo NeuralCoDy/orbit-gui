@@ -1,7 +1,7 @@
-"""_phase_correlate_shift is a leaner reimplementation of skimage's
-phase_cross_correlation (same Guizar-Sicairos algorithm) -- these tests
-pin it to skimage's own output across the configurations orbit actually
-uses, plus its two memory-bounding helpers in isolation.
+"""_phase_correlate_shift is a lower-memory reimplementation of skimage's
+phase_cross_correlation (same Guizar-Sicairos algorithm). These tests check
+that it matches skimage's output in the configurations orbit uses, and test
+its two memory-bounding helpers on their own.
 """
 
 import numpy as np
@@ -38,8 +38,8 @@ def test_matches_skimage_phase_cross_correlation(ndim, upsample_factor, normaliz
 
 
 def test_matches_skimage_across_many_random_configs():
-    # Broader sweep than the parametrized grid above, one assertion --
-    # catches a config-specific edge case the fixed grid might miss.
+    # Broader random sweep than the parametrized grid above, to catch an
+    # edge case in a configuration the fixed grid misses.
     skimage = pytest.importorskip("skimage.registration")
     rng = np.random.default_rng(7)
     for _ in range(40):
@@ -78,12 +78,11 @@ def test_does_not_mutate_its_inputs():
 
 
 def test_peak_memory_stays_within_a_few_whole_array_buffers():
-    # Regression guard for the whole point of this reimplementation:
-    # skimage's phase_cross_correlation measured ~10x one array's size at
-    # a real volume's shape; this version measured ~4x. Traced here at a
-    # smaller (but still not tiny) size so the test is fast -- bounded
-    # loosely (6x), to catch a regression back toward skimage's ~10x
-    # without being sensitive to allocator noise at this size.
+    # Lower memory is the reason for this reimplementation. At a real
+    # volume's shape, skimage's phase_cross_correlation peaked at ~10x one
+    # array's bytes and this version at ~4x. Traced here at a smaller size so
+    # the test is fast. The loose 6x bound catches a move back toward ~10x
+    # without being sensitive to allocator noise.
     import tracemalloc
 
     rng = np.random.default_rng(0)

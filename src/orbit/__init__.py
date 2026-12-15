@@ -1,9 +1,9 @@
-"""orbit: pure-Python algorithm and validation-metric core for the
-assessment-forward functional optical imaging pipeline.
+"""orbit: the pure-Python algorithms and validation metrics behind the
+functional optical imaging pipeline.
 
-No Qt/GUI dependencies live here (see orbitapp for the PySide6 shell) --
-every stage and every metric is a standalone, independently testable
-function, called by the GUI rather than implemented inside it.
+Nothing here depends on Qt (the PySide6 GUI lives in orbitapp). Every stage
+and every metric is a standalone, independently testable function that the
+GUI calls.
 """
 
 from .cnmf import CNMFResult, cnmf_source_extraction

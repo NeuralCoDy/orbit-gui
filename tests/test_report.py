@@ -69,13 +69,12 @@ def test_generate_report_includes_every_stage_and_is_balanced():
 
 
 def test_generate_report_picks_the_correct_motion_correction_equation():
-    # Regression guard: "patch" is itself a substring of "patchwarp" -- the
-    # dispatch must not misclassify PatchWarp's own equation as the
-    # patch-based one just because of that substring relationship.
+    # Regression guard: "patch" is a substring of "patchwarp". The lookup
+    # must not pick the patch-based equation for PatchWarp because of it.
     state = _full_state()
     tex = generate_report(state, None)
     assert "piecewise-affine warp" in tex
-    assert "bilinearly upsamples" not in tex  # patch-based equation, must not appear here
+    assert "bilinearly upsamples" not in tex  # from the patch-based equation; must not appear here
 
 
 def test_generate_report_includes_parameter_and_metric_values():
@@ -94,8 +93,8 @@ def test_generate_report_source_extraction_reports_aggregate_roi_counts():
 
 
 def test_generate_report_includes_source_extraction_metrics():
-    # Regression guard: _section_source_extraction used to hardcode {}
-    # for metrics regardless of what the step actually recorded.
+    # Regression guard: _section_source_extraction must report the metrics
+    # the step recorded, not an empty dict.
     state = _full_state()
     state.steps.append(
         PipelineStep(
@@ -112,11 +111,9 @@ def test_generate_report_includes_source_extraction_metrics():
 
 
 def test_source_extraction_key_prefers_cnmf_e_over_cnmf_substring():
-    # Regression guard: "cnmf" is itself a substring of "cnmf-e"/"cnmf_e"
-    # -- the dispatch must not misclassify CNMF-E's own equation as
-    # plain CNMF's just because of that substring relationship (same
-    # trap _motion_correction_key already guards against for
-    # "patch"/"patchwarp").
+    # Regression guard: "cnmf" is a substring of "cnmf-e"/"cnmf_e". The
+    # lookup must not pick plain CNMF's equation for CNMF-E because of it
+    # (the same problem _motion_correction_key handles for "patch"/"patchwarp").
     assert _source_extraction_key("CNMF-E") == "cnmf_e"
     assert _source_extraction_key("CNMF") == "cnmf"
 
@@ -135,9 +132,9 @@ def test_generate_report_includes_cnmf_e_equation():
 
 
 def test_source_extraction_key_resolves_real_seudo_and_does_not_collide_with_seudo():
-    # "seudo" alone (e.g. a hypothetical "SEUDO" label) isn't a registered
-    # key at all -- only the full "real-seudo"/"real_seudo" spelling this
-    # app's own _PIPELINE_LABELS actually produces should resolve.
+    # "seudo" alone (e.g. a hypothetical "SEUDO" label) is not a registered
+    # key. Only the "real-seudo"/"real_seudo" spelling that
+    # source_extraction_tab's _PIPELINE_LABELS produces should resolve.
     assert _source_extraction_key("Real-SEUDO") == "real_seudo"
     assert _source_extraction_key("real_seudo") == "real_seudo"
 
@@ -200,7 +197,7 @@ def test_render_report_compiles_a_real_pdf(tmp_path):
     assert result == pdf_path
     assert pdf_path.exists()
     assert pdf_path.stat().st_size > 1000
-    # only the .tex/.pdf remain -- aux files cleaned up
+    # only the .tex/.pdf remain; LaTeX aux files are cleaned up
     assert set(p.suffix for p in tmp_path.iterdir()) == {".tex", ".pdf"}
 
 

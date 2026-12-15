@@ -1,10 +1,10 @@
 """SeudoData: the data holder passed between every function in this
-package, ported from the `seudo` package's core.py Seudo class (itself a
-minimal Python port of SEUDO's MATLAB @seudo/seudo.m class). Dropped
-relative to upstream: lazy/HDF5 movie sources (matlab_io.Hdf5Movie) --
-orbit-gui's movies are always fully materialized (H, W, T) arrays by the
-time a stage tab sees them (see orbitapp.io.load_movie), so that
-indirection isn't needed here.
+package, ported from the Seudo class in the `seudo` package's core.py
+(itself a minimal Python port of SEUDO's MATLAB @seudo/seudo.m class).
+
+Unlike upstream, this class does not support lazily loaded HDF5 movies
+(matlab_io.Hdf5Movie). orbit-gui movies are always full (H, W, T) arrays in
+memory by the time a stage tab sees them (see orbitapp.io.load_movie).
 """
 
 from __future__ import annotations
@@ -23,8 +23,8 @@ class SeudoData:
         time_courses: np.ndarray | None = None,
     ) -> None:
         """movie: (Y, X, F) array. profiles: (Y, X, nCells) array.
-        time_courses: optional (F, nCells) array of externally-provided
-        time courses, stored as tc_default['tc']."""
+        time_courses: optional (F, nCells) array of time courses computed
+        elsewhere, stored as tc_default['tc']."""
         movie = np.asarray(movie)
         if movie.ndim != 3:
             raise ValueError("movie must be a (Y, X, F) array")
@@ -59,9 +59,9 @@ class SeudoData:
 
     def _resolve_tc_struct(self, which_struct) -> dict:
         """which_struct: 'default', 'contam', 'seudo', or ('seudo', index)
-        with a (possibly negative) index into tc_seudo. Returns the actual
-        dict (mutable, so callers can fill in fields like 'transient_info'
-        in place)."""
+        with a (possibly negative) index into tc_seudo. Plain 'seudo' means
+        the most recent entry. Returns the stored dict itself, not a copy,
+        so callers can fill in fields such as 'transient_info' in place."""
         if isinstance(which_struct, str):
             key = which_struct.lower()
         elif isinstance(which_struct, (tuple, list)) and len(which_struct) == 2:

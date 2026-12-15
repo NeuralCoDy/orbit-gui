@@ -52,7 +52,8 @@ def test_rigid_motion_correct_3d_shifts_are_cumulative_across_iterations():
     rng = np.random.default_rng(3)
     L, W, D, T = 30, 30, 30, 8
     # Content is kept 9 voxels from every edge (more than any shift reaches),
-    # so a circular reference shift equals _apply_shift's non-wrapping one.
+    # so the circular Fourier shift used as the reference here equals
+    # _apply_shift's non-wrapping shift.
     base = np.zeros((L, W, D))
     base[9:-9, 9:-9, 9:-9] = gaussian_filter(rng.standard_normal((L - 18, W - 18, D - 18)), 2)
     base = gaussian_filter(base, 1)
@@ -68,13 +69,12 @@ def test_rigid_motion_correct_3d_shifts_are_cumulative_across_iterations():
 
     for t in range(T):
         reconstructed = np.real(np.fft.ifftn(fourier_shift(np.fft.fftn(movie[t]), shifts[t])))
-        # Chaining several subpixel Fourier shifts (one per iteration) isn't
-        # bit-identical to a single shift by their sum -- how close depends
-        # on how much each iteration's residual correction actually was,
-        # which is data/RNG-dependent (confirmed: the 2D version of this
-        # same check ranges from ~1e-15 to ~9e-4 across different seeds).
-        # 1e-3 comfortably covers that composition error while still
-        # catching a genuinely broken accumulation.
+        # Chaining several subpixel Fourier shifts (one per iteration) is not
+        # bit-identical to one shift by their sum. The error depends on the
+        # size of each iteration's residual correction, which varies with
+        # the data and seed (the 2D version of this check ranges from ~1e-15
+        # to ~9e-4 across seeds). 1e-3 covers that error and still catches a
+        # broken accumulation of shifts.
         np.testing.assert_allclose(reconstructed, registered[t], atol=1e-3)
 
     np.testing.assert_array_equal(initial_template, base)
@@ -94,9 +94,9 @@ def test_rigid_motion_correct_3d_output_param_matches_default_in_ram_path():
     )
 
     assert reg_output is output
-    # float32-scale, not exact: registration works in float32 and the
-    # default vs output= paths round intermediates slightly differently
-    # -- see the 2D test of the same name in test_motion_correction.py.
+    # Agreement to float32 precision, not exact. Registration works in
+    # float32 and the default and output= paths round intermediates slightly
+    # differently. See the 2D test of the same name in test_motion_correction.py.
     np.testing.assert_allclose(reg_default, reg_output, rtol=1e-4, atol=1e-5)
     np.testing.assert_allclose(shifts_default, shifts_output, rtol=1e-4, atol=1e-4)
     np.testing.assert_allclose(tmpl_default, tmpl_output, rtol=1e-4, atol=1e-5)

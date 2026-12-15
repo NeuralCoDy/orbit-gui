@@ -1,6 +1,5 @@
-"""Shared QSpinBox/QDoubleSpinBox construction -- every stage tab with
-several numeric parameters needs the same range/step/value boilerplate
-repeated per field.
+"""Shared QSpinBox/QDoubleSpinBox construction, so stage tabs do not repeat the same
+range/step/value setup for every numeric field.
 """
 
 from __future__ import annotations
@@ -12,11 +11,10 @@ def make_spinbox(
     minimum: float, maximum: float, value: float, step: float | None = None, decimal: bool = False,
     decimals: int | None = None,
 ) -> QAbstractSpinBox:
-    """A QSpinBox (or QDoubleSpinBox if ``decimal``) pre-configured with
-    range, optional step, and initial value. ``decimals`` (only
-    meaningful with ``decimal=True``) overrides Qt's own default of 2 --
-    needed for a field whose meaningful values are much smaller than
-    that, e.g. a convergence tolerance around 1e-4."""
+    """A QSpinBox (or QDoubleSpinBox if ``decimal``) with the given range, optional step
+    and initial value. ``decimals`` (only used with ``decimal=True``) overrides Qt's default
+    of 2 decimal places, which is needed for small values such as a convergence tolerance
+    near 1e-4."""
     box = QDoubleSpinBox() if decimal else QSpinBox()
     box.setRange(minimum, maximum)
     if step is not None:

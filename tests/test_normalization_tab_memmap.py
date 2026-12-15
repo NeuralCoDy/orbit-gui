@@ -1,6 +1,5 @@
-"""Memmap-specific NormalizationTab coverage -- separate from
-test_normalization_tab.py since these need real memmapped movies on
-disk rather than plain in-RAM arrays.
+"""NormalizationTab tests that need real memmapped movies on disk instead of
+in-RAM arrays. The in-RAM tests are in test_normalization_tab.py.
 """
 
 import numpy as np
@@ -37,8 +36,8 @@ def _memmapped_movie(tmp_path, height=10, width=10, n_frames=4000, seed=0):
 
 
 def test_commit_applies_the_preview_fitted_baseline_to_the_whole_movie(tmp_path):
-    # n_frames > 5000 so the baseline used for commit is fit from a
-    # genuinely different (smaller) sample than the full movie.
+    # n_frames > 5000, so the commit baseline is fit from a smaller sample
+    # (the 5000-frame preview) than the full movie.
     path, movie = _memmapped_movie(tmp_path, n_frames=6000)
     state = AppState()
     state.load(str(path), movie)
@@ -92,8 +91,8 @@ def test_commit_with_only_normalize_enabled_matches_preview_fitted_baseline(tmp_
 
 def test_short_memmap_movie_commit_baseline_matches_whole_movie_exactly(tmp_path):
     # When the movie is shorter than the 5000-frame preview cap, the
-    # "fitted from preview" baseline IS the true whole-movie baseline --
-    # no approximation gap at all in this case.
+    # baseline fit from the preview IS the whole-movie baseline, with no
+    # approximation.
     path, movie = _memmapped_movie(tmp_path, n_frames=200)
     state = AppState()
     state.load(str(path), movie)

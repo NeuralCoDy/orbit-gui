@@ -1,7 +1,6 @@
-"""Save/load a time-course struct's classification state to disk, ported
-from the `seudo` package's classification_io.py -- a Python-to-Python
-pickle round trip of just the classification-relevant fields (tc +
-transient_info).
+"""Save and load a time-course struct's classification state, ported from
+the `seudo` package's classification_io.py. Only the fields needed for
+classification (tc and transient_info) are written, as a Python pickle.
 """
 
 from __future__ import annotations
@@ -21,8 +20,8 @@ def load_classification(path) -> dict:
 
 
 def load_classification_into(se, path, which_struct: str = "default") -> dict:
-    """Loads a saved classification into se's chosen tc struct, replacing
-    its 'transient_info' (and 'tc', if that struct didn't already have one)."""
+    """Load a saved classification into se's chosen tc struct. Replaces its
+    'transient_info', and sets 'tc' only if the struct has none."""
     payload = load_classification(path)
     tc_struct = se._resolve_tc_struct(which_struct)
     if tc_struct.get("tc") is None:

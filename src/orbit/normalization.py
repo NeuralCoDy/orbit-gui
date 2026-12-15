@@ -1,7 +1,8 @@
-"""Centering and scale normalization for a (H, W, T) movie -- e.g. a
-Delta-F/F-style transform. Ported from pyGraFT's graft/preprocessing.py
-preprocess_data (the centering/normalization half only; filtering/
-temporal averaging are orbit.denoising's job instead).
+"""Centering (subtracting a baseline) and normalization (dividing by a
+baseline) for a (H, W, T) movie, e.g. a Delta-F/F-style transform. Ported
+from the centering and normalization half of pyGraFT's
+graft/preprocessing.py preprocess_data. Filtering and temporal averaging
+are in orbit.denoising instead.
 """
 
 from __future__ import annotations
@@ -15,23 +16,24 @@ _MAD_CONST = 0.6741891400433162  # matches robustSTD.m's exact constant
 
 
 def _block_mad(block: np.ndarray) -> np.ndarray:
-    """Median absolute deviation of ``block`` over axis 0 -- the two-pass
-    reduction _chunked_reduce runs per block (mutates ``block`` in place,
-    which _chunked_reduce hands it a private copy for)."""
+    """Median absolute deviation of ``block`` over axis 0, run by
+    _chunked_reduce on each block. Overwrites ``block``, which is safe
+    because _chunked_reduce passes in a copy."""
     block -= np.median(block, axis=0, keepdims=True)
     np.abs(block, out=block)
     return np.median(block, axis=0, overwrite_input=True)
 
 
 def robust_std(x: np.ndarray, axis: int | tuple[int, ...] | None = None, keepdims: bool = False) -> np.ndarray:
-    """Median-absolute-deviation-based robust standard deviation.
+    """Robust standard deviation: the median absolute deviation divided by
+    _MAD_CONST.
 
-    A single ``int`` axis (the per-pixel/per-voxel baseline case, on a
-    movie/volume that can be multi-GB) is chunked. ``axis=None`` or a
-    multi-axis tuple (orbit.denoising's per-subband
-    ``robust_std(coeffs, axis=(-2, -1))``) fall back to the plain
-    formula -- neither is ever movie-scale, and a multi-axis median
-    can't be blocked one axis at a time anyway."""
+    A single ``int`` axis (the per-pixel or per-voxel baseline on a movie
+    that can be multi-GB) is computed in blocks. ``axis=None`` or a tuple
+    of axes (e.g. orbit.denoising's per-subband
+    ``robust_std(coeffs, axis=(-2, -1))``) uses the plain formula. Those
+    inputs are never movie-sized, and a median over several axes cannot be
+    split into blocks along one axis anyway."""
     x = np.asarray(x, dtype=float)
     if isinstance(axis, int):
         return _chunked_reduce(x, axis, _block_mad, keepdims, np.float64) / _MAD_CONST
@@ -40,11 +42,12 @@ def robust_std(x: np.ndarray, axis: int | tuple[int, ...] | None = None, keepdim
 
 
 def _mode_baseline(x: np.ndarray, axis: int | None = None, keepdims: bool = False) -> np.ndarray:
-    """half-sample mode, called the same way as np.median/np.mean/etc so
-    it can sit in _CENTER_BASELINES alongside them. Only ``axis=None``
-    (whole-array scalar) and ``axis=2`` (this module's per-pixel case)
-    are used here; the latter reuses mode_projection's own native-C++
-    fast path rather than re-deriving a slow apply_along_axis loop.
+    """Half-sample mode with the same call signature as np.median,
+    np.mean, etc., so it can sit in _CENTER_BASELINES next to them. Only
+    ``axis=None`` (one scalar for the whole array) and ``axis=2`` (per
+    pixel) are used. Any non-None axis is treated as the per-pixel case,
+    which uses mode_projection and its native C++ fast path instead of a
+    slow apply_along_axis loop.
     """
     if axis is None:
         result = _half_sample_mode_1d(x.ravel())
@@ -81,16 +84,17 @@ def compute_baselines(
     pixel_center: bool = False,
     pixel_norm: bool = False,
 ) -> dict:
-    """Computes (without applying) the center/normalize baselines
-    normalize_movie() would use for ``movie``. Split out from
-    normalize_movie so a caller can fit baselines once from a
-    representative sample and apply them to a *different*, possibly
-    much larger array later via apply_baselines() -- see
-    orbitapp.tabs.normalization_tab.NormalizationTab._chunked_commit,
-    which fits from the Apply preview and reuses the result across every
-    chunk of a memory-mapped movie's full-length Commit, since baseline
-    statistics like ``median``/``mode``/``robuststd`` can't be computed
-    exactly from streamed chunks without keeping every value anyway.
+    """Computes, without applying, the center and normalize baselines
+    that normalize_movie() would use for ``movie``.
+
+    This is separate from normalize_movie so a caller can fit baselines
+    once from a representative sample and later apply them to a different,
+    possibly much larger, array with apply_baselines(). For example
+    orbitapp.tabs.normalization_tab.NormalizationTab._chunked_commit fits
+    them from the Apply preview and reuses them for every chunk of a
+    memory-mapped movie's full-length Commit. Statistics like ``median``,
+    ``mode`` and ``robuststd`` cannot be computed exactly from streamed
+    chunks without keeping every value anyway.
     """
     movie = np.asarray(movie, dtype=float)
     baselines: dict = {}
@@ -102,11 +106,11 @@ def compute_baselines(
 
 
 def apply_baselines(movie: np.ndarray, baselines: dict, *, center: bool = True, normalize: bool = True) -> np.ndarray:
-    """Applies baselines from compute_baselines() (computed against this
-    same movie, or a different one -- e.g. a representative sample) to
-    ``movie``. A per-pixel baseline broadcasts against any T, so this
-    works the same whether ``movie`` is the whole movie the baseline was
-    fit from or just one time-chunk of a much longer one."""
+    """Applies baselines from compute_baselines() to ``movie``. They may
+    have been computed from this movie or from another one (e.g. a
+    representative sample). A per-pixel baseline broadcasts against any T,
+    so ``movie`` can be the whole movie or one time chunk of a longer one.
+    NaNs in the result (e.g. from 0/0) are set to 0."""
     movie = np.asarray(movie, dtype=float)
     if center and "center" in baselines:
         movie = movie - baselines["center"]
@@ -125,11 +129,12 @@ def normalize_movie(
     pixel_center: bool = False,
     pixel_norm: bool = False,
 ) -> np.ndarray:
-    """Subtract a baseline (center) then divide by a scale (normalize).
-    ``pixel_center``/``pixel_norm`` compute the baseline per pixel
-    (reduced over time) rather than one global scalar for the whole
-    movie. ``center_baseline`` in {"min", "median", "mean", "mode"},
-    ``norm_baseline`` in {"median", "mean", "max", "robuststd"}.
+    """Subtracts a baseline (center), then divides by a second baseline
+    (normalize). ``pixel_center`` and ``pixel_norm`` compute that baseline
+    per pixel (over time) instead of as one scalar for the whole movie.
+    ``center_baseline`` is one of {"min", "median", "mean", "mode"} and
+    ``norm_baseline`` one of {"median", "mean", "max", "robuststd"}. A
+    normalize baseline of 0 is replaced by 1.
     """
     movie = np.asarray(movie, dtype=float)
     baselines = compute_baselines(
@@ -142,10 +147,11 @@ def normalize_movie(
 def describe_normalization(
     center: bool, center_baseline: str, pixel_center: bool, normalize: bool, norm_baseline: str, pixel_norm: bool
 ) -> str:
-    """Human-readable summary of a normalize_movie() call, e.g.
-    "(pixel-mode, pixel-median)" or "([], all-median)" -- used as the
-    pipeline-breadcrumb detail for a committed normalization step, since
-    "Normalize" alone doesn't say which baseline/scope was actually used."""
+    """Short summary of a normalize_movie() call, e.g.
+    "(pixel-mode, pixel-median)" or "([], all-median)". Shown as the detail
+    for a committed normalization step in the pipeline breadcrumb, since
+    "Normalize" alone does not say which baselines were used or whether
+    they were per pixel."""
 
     def _describe(enabled: bool, baseline: str, pixel_wise: bool) -> str:
         if not enabled:
@@ -156,9 +162,9 @@ def describe_normalization(
 
 
 def summary_stats(movie: np.ndarray) -> dict[str, float]:
-    """Basic distribution summary -- a quick sanity check that a
-    centering/normalization transform did something reasonable (values
-    aren't blowing up or collapsing to zero)."""
+    """Min, max, mean and standard deviation of the movie. A quick check
+    that centering and normalization gave reasonable values (not blowing
+    up or collapsing to zero)."""
     return {
         "min": float(movie.min()),
         "max": float(movie.max()),
@@ -168,8 +174,8 @@ def summary_stats(movie: np.ndarray) -> dict[str, float]:
 
 
 def pixel_value_histogram(trace: np.ndarray, n_bins: int = 20) -> dict:
-    """Binned histogram of one pixel's value distribution over time,
-    plus its mean/median/mode."""
+    """Histogram of one pixel's values over time, plus their mean, median
+    and half-sample mode."""
     trace = np.asarray(trace, dtype=float)
     counts, edges = np.histogram(trace, bins=n_bins)
     return {

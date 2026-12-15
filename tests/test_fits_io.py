@@ -35,9 +35,8 @@ def test_chunked_writes_persist_and_round_trip_through_open_fits_memmap(tmp_path
 
 
 def test_dtype_is_preserved_for_supported_types(tmp_path):
-    # Unsigned 16/32/64-bit dtypes aren't supported (see fits_io.py's
-    # module docstring) -- every stage's committed output is
-    # floating-point regardless, so this covers what's actually used.
+    # Unsigned 16/32/64-bit dtypes are not supported (see fits_io.py's module docstring).
+    # Every stage's committed output is floating point, so this covers what is used.
     for dtype in (np.float32, np.float64, np.int16, np.uint8):
         path = tmp_path / f"{np.dtype(dtype).name}.fits"
         out = create_fits_memmap(path, (2, 2, 5), dtype)

@@ -1,27 +1,24 @@
-"""ROI Validation tab: reproduces the `seudo` PyPI package's
-ClassifyTransientsWindow GUI as closely as possible, adapted to pull its
-input directly from this app's own committed ROIs (state.rois) and active
-movie rather than requiring a hand-built SeudoData object.
+"""ROI Validation tab: reproduces the ClassifyTransientsWindow GUI of the
+`seudo` PyPI package (SEUDO: Source Extraction Used to Distinguish Overlap)
+as closely as possible. It takes its input from this app's committed ROIs
+(state.rois) and active movie instead of a hand-built SeudoData object.
 
-Layout (matching upstream): a full-height left sidebar (classification
-counts, single-cell profile, clickable field-of-view picture,
-contamination-severity scatter, sort/title/blur controls, save/load) next
-to a center column (time course with zoom/pan, scrollable thumbnail
-grid), a right sidebar (auto-classify + Run SEUDO), with the cell
-navigation bar along the bottom.
+Layout (as upstream): a full-height left sidebar (classification counts,
+single-cell profile, clickable field-of-view picture, contamination-severity
+scatter, sort/title/blur controls, save/load), a center column (time course
+with zoom and pan, scrollable thumbnail grid), a right sidebar
+(auto-classify and Run SEUDO), and the cell navigation bar along the bottom.
 
-Dropped relative to upstream (infrastructure orbit-gui doesn't need, not
-a fidelity gap in the actual SEUDO math -- see orbit.seudo's own module
-docstrings): the compiled native accelerator and n_jobs/native-thread
-parallelism controls (this tab's "Run SEUDO"/"Auto-classify" workers
-already run off the GUI thread via QThread, matching every other
-long-running operation in this app), and the MATLAB .mat-classification
-interop in favor of orbit-gui's own state.
+Left out relative to upstream (infrastructure, not SEUDO math; see the
+orbit.seudo module docstrings): upstream's compiled solver and its
+n_jobs/thread parallelism controls, since orbit.seudo has its own solver
+and this tab's "Run SEUDO" and "Auto-classify" workers already run off the
+GUI thread in a QThread; and the MATLAB .mat classification interop, since
+results are kept in orbit-gui's own state.
 
-Like SourceExtractionTab, this doesn't produce a new candidate movie, so
-it doesn't subclass StageTab -- there's no Apply/Commit step here at all,
-classification edits apply immediately (matching upstream's own
-click-to-classify-immediately interaction).
+Like SourceExtractionTab, this tab does not produce a candidate movie, so it
+does not subclass StageTab. There is no Apply/Commit step. As upstream,
+classification edits apply immediately.
 """
 
 from __future__ import annotations
@@ -62,20 +59,19 @@ _SORT_ORDERS = ("time", "correlation", "residual ratio")
 _TITLE_MODES = ("transient id", "correlation", "residual ratio")
 _FOV_HIGHLIGHT_COLOR = (0.0, 1.0, 1.0)
 _SEUDO_OVERLAY_COLOR = (0.6, 0.1, 0.8)
-_PROFILE_BLUR_SIGMA = 1.5  # boolean ROI masks -> continuous profiles, see _build_profiles_from_rois
+_PROFILE_BLUR_SIGMA = 1.5  # blur std (px) for mask -> profile, see _build_profiles_from_rois
 
 _AUTO_CLASSIFY_CRITERIA = {"correlation": "corr", "residual ratio": "res_ratio", "SEUDO residual": "seudo_residual"}
 _AUTO_CLASSIFY_DEFAULT_THRESH = {"correlation": 0.4, "residual ratio": 0.5, "SEUDO residual": 0.5}
 
 
 def _build_profiles_from_rois(rois) -> np.ndarray:
-    """(H, W, nCells) continuous profile stack from boolean ROI masks.
-    Gaussian-blurred rather than used as raw 0/1 masks -- a hard-edged
-    binary mask, cropped to its own support, has zero within-support
-    pixel variance, which makes the correlation-based classifier's
-    correlation undefined (0/0). Confirmed empirically while building
-    this port: real/contaminated transients only separate cleanly once
-    profiles vary continuously across the ROI."""
+    """(H, W, nCells) stack of continuous profiles from boolean ROI masks.
+    The masks are Gaussian-blurred because a binary mask, cropped to its
+    support, has zero pixel variance there, which makes the classifier's
+    correlation undefined (0/0). In tests during the port, real and
+    contaminated transients separated cleanly only once the profiles varied
+    continuously across the ROI."""
     return np.stack([gaussian_filter(roi.mask.astype(float), sigma=_PROFILE_BLUR_SIGMA) for roi in rois], axis=2)
 
 
@@ -208,13 +204,13 @@ class ROIValidationTab(QWidget):
         self._right_scroll = QScrollArea()
         self._right_scroll.setWidget(self._right_widget)
         self._right_scroll.setWidgetResizable(True)
-        # This panel is all labels/spinboxes/combos, so its sizeHint
-        # grows with the app's text size -- but QScrollArea.sizeHint()
-        # doesn't track its widget's sizeHint after setWidget(), so with
-        # no horizontal scrollbar a widened panel just gets clipped.
-        # _sync_right_panel_min_width pins the scroll area's own width to
-        # match, re-run on FontChange; the center panel (which has its
-        # own zoom/pan) absorbs the squeeze.
+        # This panel holds only labels, spin boxes and combos, so its
+        # sizeHint grows with the app's text size. QScrollArea.sizeHint()
+        # does not follow its widget's sizeHint after setWidget(), so with no
+        # horizontal scrollbar a wider panel would be clipped.
+        # _sync_right_panel_min_width sets the scroll area's minimum width to
+        # match and is rerun on FontChange. The center panel (which has its
+        # own zoom and pan) gives up the space.
         self._right_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         main_row.addWidget(self._right_scroll, 0)
         self._right_widget.installEventFilter(self)
@@ -228,8 +224,8 @@ class ROIValidationTab(QWidget):
         QShortcut(QtCore.Qt.Key.Key_A, self, self._toggle_artifact_shortcut)
 
     def _sync_right_panel_min_width(self) -> None:
-        """Widen the right scroll area (and its content widget) to the
-        panel's current sizeHint -- see _build_ui. Re-run on FontChange."""
+        """Widens the right scroll area (and its content widget) to the
+        panel's current sizeHint (see _build_ui). Rerun on FontChange."""
         content_width = self._right_widget.sizeHint().width()
         self._right_widget.setMinimumWidth(content_width)
         vbar = self._right_scroll.verticalScrollBar()
@@ -238,9 +234,10 @@ class ROIValidationTab(QWidget):
 
     def eventFilter(self, watched, event) -> bool:
         if watched is self._right_widget and event.type() == QtCore.QEvent.Type.FontChange:
-            # Deferred: set_font_size_scale sets every widget's font in one
-            # loop, so a child may not have its new font yet when this
-            # fires -- sizeHint() next tick reflects the whole panel.
+            # Deferred because set_font_size_scale sets every widget's font
+            # in one loop, so a child may not have its new font yet when this
+            # fires. On the next event-loop pass, sizeHint() includes the
+            # whole panel.
             QtCore.QTimer.singleShot(0, self._sync_right_panel_min_width)
         return super().eventFilter(watched, event)
 
@@ -481,11 +478,11 @@ class ROIValidationTab(QWidget):
     # ---- loading ROIs from Source Extraction ----
 
     def on_data_loaded(self) -> None:
-        """A new movie loaded or an earlier stage committed a change --
-        any in-progress validation session is now stale (state.rois was
-        reset by AppState.load(), or the movie/traces it's plotting from
-        may no longer match). Doesn't auto-rebuild -- that's an explicit,
-        possibly expensive action (see _on_load_rois_clicked)."""
+        """Called when a new movie is loaded or another stage commits. Any
+        open validation session is then out of date: AppState.load() reset
+        state.rois, or the movie and traces it plots may have changed. The
+        session is not rebuilt automatically, since that is an explicit and
+        possibly slow action (see _on_load_rois_clicked)."""
         self.se = None
         self._set_session_active(False)
         n_rois = len(self.state.rois)
@@ -1042,15 +1039,15 @@ class ROIValidationTab(QWidget):
         return str(trans_idx + 1)
 
     def _resize_thumb_canvas(self, width_px: int, height_px: int) -> None:
-        """Size the thumbnail canvas to ``width_px`` x ``height_px``
-        logical pixels. The grid's size changes with the cell's transient
-        count (unlike this tab's other canvases, sized once via figsize=),
-        so it's resized per draw. base_dpi is the figure's logical
-        (devicePixelRatio == 1) dpi; converting through it, then letting
-        setFixedSize's resize apply the real scaling, keeps the Agg
-        buffer in sync with the widget -- calling Figure.set_dpi()
-        instead bypasses Figure._set_device_pixel_ratio and leaves stale
-        pixels around the thumbnails on a HiDPI display."""
+        """Sizes the thumbnail canvas to ``width_px`` x ``height_px`` logical
+        pixels. The grid's size depends on the cell's transient count
+        (unlike this tab's other canvases, sized once through figsize=), so
+        it is resized on every draw. base_dpi is the figure's dpi at
+        devicePixelRatio 1. Converting through it and letting setFixedSize's
+        resize apply the real scaling keeps the Agg buffer in sync with the
+        widget. Calling Figure.set_dpi() instead skips
+        Figure._set_device_pixel_ratio and leaves stale pixels around the
+        thumbnails on a HiDPI display."""
         base_dpi = self.thumb_fig.dpi / (self.thumb_canvas.devicePixelRatioF() or 1)
         self.thumb_fig.set_size_inches(width_px / base_dpi, height_px / base_dpi)
         self.thumb_canvas.setFixedSize(width_px, height_px)
@@ -1141,17 +1138,17 @@ class ROIValidationTab(QWidget):
     # ---- session save/load (see orbitapp.session_io) ----
 
     def export_pipeline_params(self) -> dict:
-        """Auto-classify/Run-SEUDO parameters last used in this session --
-        the "recipe" half, always worth recording even without a full
-        save. Empty entries if that action was never taken."""
+        """The auto-classify and Run-SEUDO parameters last used in this
+        session, saved with the pipeline recipe. An entry is empty if that
+        action was never run."""
         return dict(
             auto_classify=self._last_auto_classify_params or {}, run_seudo=self._last_seudo_params or {},
         )
 
     def export_results(self) -> list[dict] | None:
-        """Per-ROI transient times/classification/is_artifact -- the
-        actual derived results, only meaningful (and only returned) once
-        a validation session has been built. Order matches state.rois."""
+        """Per-ROI transient times, classifications and is_artifact flags.
+        None until a validation session has been built. The order matches
+        state.rois."""
         if self.se is None:
             return None
         return [
@@ -1160,12 +1157,12 @@ class ROIValidationTab(QWidget):
         ]
 
     def import_results(self, saved: list[dict]) -> None:
-        """Restores previously-saved classification/is_artifact onto the
-        current session's freshly-detected transients -- reuses
-        compute_transient_info's own "preserve classification from an
-        existing transient_info" merge logic (exact-match times carry
-        over directly; split/merged ones get resolved or left
-        unclassified) by seeding it with the loaded data first."""
+        """Restores saved classifications and is_artifact flags onto the
+        current session's newly detected transients. It stores the saved
+        data as the existing transient_info and reruns
+        compute_transient_info, which keeps classifications from existing
+        transient_info: transients with exactly matching times keep theirs,
+        and split or merged ones are resolved or left unclassified."""
         if self.se is None or len(saved) != self.se.n_cells:
             return
         self._tc_struct()["transient_info"] = saved

@@ -13,9 +13,9 @@ def qapp():
 
 
 class _FakeProcess:
-    """Stand-in for psutil.Process: fixed cpu_percent/rss, and a
-    children() list that a test can mutate between sample() calls to
-    simulate a worker process appearing/exiting."""
+    """Stand-in for psutil.Process with fixed cpu_percent/rss. A test can
+    change its children() list between sample() calls to simulate a worker
+    process starting or exiting."""
 
     def __init__(self, pid: int, cpu: float, rss: int, children: list | None = None) -> None:
         self.pid = pid
@@ -62,9 +62,9 @@ def test_app_usage_tracker_sums_in_live_children():
 
 
 def test_app_usage_tracker_drops_a_child_that_has_since_exited():
-    # Simulates a patch-based run's worker process finishing between
-    # two refresh ticks -- e.g. cnmf.py's ProcessPoolExecutor pool
-    # shutting down once patch_cnmf_source_extraction returns.
+    # Simulates a patch-based run's worker process exiting between two
+    # refresh ticks, e.g. cnmf.py's ProcessPoolExecutor shutting down when
+    # patch_cnmf_source_extraction returns.
     child = _FakeProcess(pid=2, cpu=30.0, rss=500)
     main = _FakeProcess(pid=1, cpu=5.0, rss=100, children=[child])
     tracker = resource_monitor._AppUsageTracker(main)
@@ -131,8 +131,8 @@ def test_add_resource_monitor_places_cpu_left_and_ram_right(monkeypatch):
     assert isinstance(ram_label, resource_monitor.RAMLabel)
     assert cpu_label.text() == "CPU: 1% (10% total)"
     assert ram_label.text() == "RAM: 1.0 KB (1.0 GB total) / 2.0 GB"
-    # addWidget (CPU) is Qt's own documented "left" placement,
-    # addPermanentWidget (RAM) its "right" one.
+    # Qt documents addWidget (CPU) as placing on the left and
+    # addPermanentWidget (RAM) as placing on the right.
     assert cpu_label.x() < ram_label.x()
 
 

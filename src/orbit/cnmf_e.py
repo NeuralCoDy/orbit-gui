@@ -1,23 +1,21 @@
-"""CNMF-E source extraction (Zhou et al. 2018) for 1P/microendoscopic
-data: the same alternating spatial/temporal update loop as cnmf.py's
-plain CNMF, but with two differences that matter for 1P recordings'
-strong, spatially-varying background fluorescence -- (1) init seeds at
-correlation-image x peak-to-noise-ratio peaks instead of plain
-intensity peaks (cnmf_e_init.py), and (2) a per-pixel "ring model"
-background (cnmf_e_background.py) is fit once and subtracted from the
-movie before/during the loop, instead of relying solely on plain CNMF's
-global low-rank background.
+"""CNMF-E source extraction (Zhou et al. 2018) for one-photon (1P) and
+microendoscopic data. It uses the same alternating spatial/temporal update
+loop as cnmf.py's plain CNMF, with two changes for the strong, spatially
+varying background fluorescence of 1P recordings:
+1) initialization seeds at peaks of the correlation image times the
+   peak-to-noise ratio (PNR) image, instead of intensity peaks
+   (cnmf_e_init.py), and
+2) a per-pixel "ring model" background (cnmf_e_background.py) is fit once
+   and subtracted from the movie in every iteration, in addition to plain
+   CNMF's global low-rank background.
 
-Deliberately reuses cnmf.py's update_spatial_components/
-update_temporal_components/merge_overlapping_components/CNMFResult/
-_finalize_result UNCHANGED -- neither update function cares whether the
-movie it's given already had a background subtracted from it, so the
-ring-corrected movie is a legitimate drop-in for the raw movie those
-functions were written against. patch_cnmf_e_source_extraction below
-also reuses cnmf.py's _run_patches_and_merge for the patch-splitting/
-worker-pool/merge orchestration itself (identical to plain CNMF's own
-patch_cnmf_source_extraction there, parametrized by _run_patch_e as the
-per-patch entry point instead of _run_patch).
+cnmf.py's update_spatial_components, update_temporal_components,
+merge_overlapping_components, CNMFResult and _finalize_result are reused
+unchanged. The update functions do not depend on whether the background
+was already subtracted from the movie, so the ring-corrected movie can
+replace the raw movie. patch_cnmf_e_source_extraction below also reuses
+cnmf.py's _run_patches_and_merge, with _run_patch_e as the per-patch
+function instead of _run_patch.
 """
 
 from __future__ import annotations
@@ -58,11 +56,14 @@ def cnmf_e_source_extraction(
     merge_thresh: float = 0.8,
     n_iterations: int = 2,
 ) -> CNMFResult:
-    """Full pipeline: corr*PNR init -> fit the ring background ONCE ->
-    [subtract the current ring-background prediction -> spatial update ->
-    threshold -> temporal update (+ OASIS) -> merge] x n_iterations ->
-    final masks. See patch_cnmf_e_source_extraction for a version that
-    splits a large field of view into patches first."""
+    """Full pipeline: corr*PNR init, fit the ring background once, then
+    ``n_iterations`` rounds of [spatial update -> footprint threshold ->
+    temporal update (with OASIS) -> merge -> subtract the updated
+    ring-background prediction], then final masks. The merge and the
+    background refresh are skipped in the last round. Returns an empty
+    result if no seed passes ``min_corr`` and ``min_pnr``. See
+    patch_cnmf_e_source_extraction for a version that first splits a
+    large field of view into patches."""
     footprints, traces = cnmf_e_init(movie, n_components, gauss_sigma, init_radius, min_corr, min_pnr)
     height, width, _n_frames = movie.shape
     n_found = len(footprints)
@@ -73,20 +74,20 @@ def cnmf_e_source_extraction(
     residual = movie - recon
     neuron_mask = footprints.sum(axis=0) > 0
 
-    # The expensive step -- fit once. real CNMF-E also only refits ring
-    # WEIGHTS rarely, then cheaply re-applies them to the current
-    # residual each iteration (predict_ring_model_background below).
+    # The expensive step, so it is fit only once. The original CNMF-E
+    # also refits the ring weights rarely and reapplies them to the
+    # current residual each iteration (predict_ring_model_background).
     ring_model = fit_ring_model(
         residual, neuron_mask, ring_inner_radius, ring_outer_radius, ring_downsample, ring_max_fit_frames
     )
     ring_background = predict_ring_model_background(residual, ring_model)
     ring_corrected = movie - ring_background
 
-    # A small rank-1 low-rank term on top of the ring-corrected movie
-    # mops up whatever slowly-varying drift the ring model doesn't
-    # capture -- the same call cnmf_source_extraction makes today, just
+    # A low-rank background term (rank n_background_components, default
+    # 1) fit to the ring-corrected residual captures slow drift that the
+    # ring model misses. It is the same call cnmf_source_extraction makes,
     # on the ring-corrected residual instead of the raw one. The two
-    # background models don't conflict, they're stacked.
+    # background models are used together.
     background_spatial, background_temporal = estimate_background(
         np.clip(ring_corrected - recon, 0, None), n_background_components
     )
@@ -108,35 +109,33 @@ def cnmf_e_source_extraction(
                 footprints, traces, spike_traces, g_list, merge_thresh
             )
             noise_stds = [estimate_noise_std(t) for t in traces]
-            # Refresh the ring-corrected movie from the just-updated
-            # footprints/traces (cheap: same fitted ring_model, just
-            # re-predicted from the new residual -- see
-            # predict_ring_model_background) so the next iteration's
-            # spatial/temporal update sees an up-to-date background
-            # subtraction. This allocates one extra movie-sized array
-            # per iteration beyond what cnmf_source_extraction does
-            # today; n_iterations is small (default 2) so it's a minor,
-            # not dominant, cost.
+            # Refresh the ring-corrected movie from the updated footprints
+            # and traces, so the next iteration uses an up-to-date
+            # background. This is cheap: the same fitted ring_model is
+            # applied to the new residual (see predict_ring_model_background).
+            # It allocates one more movie-sized array per iteration than
+            # cnmf_source_extraction, a minor cost since n_iterations is
+            # small (default 2).
             n_found = len(footprints)
             recon = (footprints.reshape(n_found, -1).T @ traces).reshape(height, width, -1)
             residual = movie - recon
             ring_background = predict_ring_model_background(residual, ring_model)
             ring_corrected = movie - ring_background
 
-    # Measured traces come from the RAW movie, not ring_corrected --
-    # matches CNMFResult's own documented convention (every extraction
-    # method's "trace" is the measured signal from the movie as
-    # committed, not any one method's internal background-subtracted
-    # working copy) and plain CNMF's own precedent (its background
-    # estimate isn't subtracted from its traces either).
+    # Measured traces come from the raw movie, not ring_corrected. This
+    # follows CNMFResult's convention (every extraction method's trace is
+    # the measured signal from the committed movie, not a method's internal
+    # background-subtracted copy) and matches plain CNMF, which does not
+    # subtract its background estimate from its traces either.
     return _finalize_result(movie, footprints, spike_traces)
 
 
 def _run_patch_e(
     movie_patch: np.ndarray, n_components_per_patch: int, merge_thresh: float, cnmf_e_kwargs: dict
 ) -> CNMFResult:
-    """Module-level (rather than a closure) so ProcessPoolExecutor can
-    pickle a reference to it for each worker process."""
+    """Runs cnmf_e_source_extraction on one patch. Defined at module
+    level (not as a closure) so ProcessPoolExecutor can pickle a reference
+    to it for each worker process."""
     return cnmf_e_source_extraction(
         movie_patch, n_components=n_components_per_patch, merge_thresh=merge_thresh, **cnmf_e_kwargs
     )
@@ -152,18 +151,14 @@ def patch_cnmf_e_source_extraction(
     max_workers: int | None = _DEFAULT_MAX_WORKERS,
     **cnmf_e_kwargs,
 ) -> CNMFResult:
-    """Runs cnmf_e_source_extraction independently on overlapping
-    spatial patches -- see cnmf._run_patches_and_merge for the shared
-    orchestration/merge mechanics (identical to plain CNMF's own
-    patch_cnmf_source_extraction there).
+    """Runs cnmf_e_source_extraction separately on overlapping spatial
+    patches. See cnmf._run_patches_and_merge for how patches are run and
+    merged.
 
-    Warns if ``overlap`` is smaller than the ring model's own
-    ``ring_outer_radius`` (default 25.0, or whatever's passed via
-    cnmf_e_kwargs): a too-small overlap starves the ring model of
-    context near patch boundaries, silently degrading the background
-    fit there rather than raising an error -- worth an explicit warning
-    since this is a correctness footgun, not just a style nit (mirrors
-    e.g. io.py's memmap-fallback warning)."""
+    Warns if ``overlap`` is smaller than ``ring_outer_radius`` (default
+    25.0, or the value in cnmf_e_kwargs). Near patch edges, a smaller
+    overlap leaves the ring model without enough surrounding pixels, which
+    degrades the background fit there without raising any error."""
     ring_outer_radius = cnmf_e_kwargs.get("ring_outer_radius", 25.0)
     if overlap < ring_outer_radius:
         warnings.warn(

@@ -1,9 +1,9 @@
-"""SEUDO (Source Extraction Used to Distinguish Overlap) -- ported from the
-`seudo` PyPI package (itself a Python port of the MATLAB SEUDO toolbox,
-Gauthier & Charles, eLife 2021) for validating candidate ROI transients:
-distinguishing a real calcium transient from one misattributed from an
-overlapping/unmodeled nearby source. See core.SeudoData for the entry
-point every other function in this package operates on.
+"""SEUDO (Source Extraction Used to Distinguish Overlap), ported from the `seudo` PyPI package
+(itself a Python port of the MATLAB SEUDO toolbox, Gauthier & Charles, eLife 2021).
+
+SEUDO validates candidate ROI transients. It separates a real calcium transient from one that
+actually comes from an overlapping or unmodeled nearby source. Every function in this package
+operates on a core.SeudoData object.
 """
 
 from __future__ import annotations

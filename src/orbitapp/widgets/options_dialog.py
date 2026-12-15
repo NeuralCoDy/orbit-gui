@@ -1,11 +1,7 @@
-"""Global GUI options, opened via the header bar's gear-icon button --
-distinct from any pipeline stage's own Parameters dialog, since these
-settings are display/chrome preferences rather than algorithm parameters
-and apply app-wide rather than to one tab.
-
-Text size was the first option here; text/line color is the second --
-more global (non-pipeline) settings belong in this same dialog as
-they're added, rather than each getting its own button.
+"""Global GUI options, opened from the header bar's gear button. These are display
+preferences that apply to the whole app, so they live here and not in a stage's
+Parameters dialog. Current options are text size and text/line color. Add new
+app-wide settings to this dialog instead of giving each its own button.
 """
 
 from __future__ import annotations
@@ -15,8 +11,8 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QPushButt
 
 from ..theme import ACCENT_COLORS
 
-_MIN_PERCENT = 100  # slider's low end -- the current default text size, 1x
-_MAX_PERCENT = 200  # slider's high end -- 2x the default text size
+_MIN_PERCENT = 100  # slider's low end: the default text size
+_MAX_PERCENT = 200  # slider's high end: twice the default text size
 
 _COLORS_BY_KEY = {key: hex_color for key, _label, hex_color in ACCENT_COLORS}
 
@@ -28,7 +24,7 @@ class OptionsDialog(QDialog):
     def __init__(self, parent=None, current_scale: float = 1.0, current_color: str | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Options")
-        self.setMinimumWidth(360)  # the default dialog size left too little travel to see/grab the slider
+        self.setMinimumWidth(360)  # the default width left the slider too short to use
 
         layout = QVBoxLayout(self)
 
@@ -45,11 +41,9 @@ class OptionsDialog(QDialog):
         layout.addLayout(font_row)
 
         layout.addWidget(QLabel("Text/line color:"))
-        # One checkbox per color, shown IN its own color (not the current
-        # accent) so each option reads at a glance -- checking one
-        # unchecks the others (see _on_color_toggled), a single-select
-        # group implemented with checkboxes rather than radio buttons per
-        # explicit request.
+        # One checkbox per color, drawn in its own color (not the current accent) so each
+        # option is recognizable at a glance. Checking one unchecks the others (see
+        # _on_color_toggled). The user asked for checkboxes, not radio buttons.
         self._color_checks: dict[str, QCheckBox] = {}
         for key, label, hex_color in ACCENT_COLORS:
             check = QCheckBox(label)
@@ -59,7 +53,7 @@ class OptionsDialog(QDialog):
             layout.addWidget(check)
             self._color_checks[key] = check
         if not any(check.isChecked() for check in self._color_checks.values()):
-            # current_color didn't match any known entry (or wasn't given) -- default to the first (T-GECO1 blue).
+            # current_color matched no entry (or was not given). Default to the first (T-GECO1 blue).
             first_key = ACCENT_COLORS[0][0]
             self._color_checks[first_key].setChecked(True)
 
@@ -73,10 +67,8 @@ class OptionsDialog(QDialog):
 
     def _on_color_toggled(self, key: str, checked: bool) -> None:
         if not checked:
-            # Not a single-select via QButtonGroup (explicit request was
-            # checkboxes) -- enforce "exactly one always checked" by hand:
-            # refuse to leave every box unchecked by re-checking this one
-            # if it was the last one standing.
+            # Checkboxes have no built-in single-select, so enforce "exactly one checked" by
+            # hand. If this was the last checked box, check it again.
             if not any(check.isChecked() for check in self._color_checks.values()):
                 self._color_checks[key].blockSignals(True)
                 self._color_checks[key].setChecked(True)

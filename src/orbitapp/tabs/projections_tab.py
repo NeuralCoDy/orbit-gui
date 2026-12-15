@@ -1,21 +1,19 @@
-"""Data Projections tab: a single full-size view with a dropdown to flip
-between the available per-pixel summary projections (orbit.projections).
-Each projection is computed lazily, the first time it's selected (some,
-like local correlation or mode, are expensive) and cached after that, so
-loading a movie never blocks on projections nobody's asked to see yet.
-Computation runs in a background FunctionWorker with a busy indicator,
-same as any other >2s operation.
+"""Data Projections tab: one full-size view with a dropdown that switches
+between per-pixel summary projections (orbit.projections). Each projection is
+computed the first time it is selected and cached after that, since some
+(e.g. local correlation, mode) are slow. Loading a movie therefore never waits
+on projections nobody has asked for. Computation runs in a background
+FunctionWorker with a busy indicator.
 
-For a volumetric (T, L, W, D) movie (state.volumetric) the projection
-reduces over *time* (axis 0), yielding an (L, W, D) volume shown as a
-depth-scrollable stack -- the 2D projections all have ``axis=2`` baked
-in for the (H, W, T) convention and would otherwise average over width.
-Local correlation has no volumetric form yet (its 8-neighbour graph is
-2D) and is disabled while volumetric data is loaded.
+For a volumetric (T, L, W, D) movie (state.volumetric) the projection reduces
+over time (axis 0) and gives an (L, W, D) volume, shown as a stack the user
+scrolls through in depth. The *_volumetric functions are needed because the
+2D projections hard-code ``axis=2`` for (H, W, T) data and would average over
+width. Local correlation has no volumetric form yet (its 8-neighbor graph is
+2D), so it is disabled for volumetric data.
 
-Volumetric data also gets a "Volume (3D)" entry: the time-mean volume
-rendered as a click-drag-rotatable 3D view (see
-orbitapp.widgets.VolumeView).
+Volumetric data also gets a "Volume (3D)" entry: the time-mean volume in a 3D
+view the user rotates by click-dragging (see orbitapp.widgets.VolumeView).
 """
 
 from __future__ import annotations
@@ -45,7 +43,7 @@ from ..workers import FunctionWorker, run_worker
 _VOLUME_3D = "Volume (3D)"
 
 # name -> (2D (H, W, T) projection, volumetric (T, L, W, D) projection or
-# None if there's no volumetric form yet). _VOLUME_3D is handled specially.
+# None if there is no volumetric form yet). _VOLUME_3D is handled separately.
 _PROJECTIONS = (
     ("Mean", mean_projection, mean_projection_volumetric),
     ("Median", median_projection, median_projection_volumetric),
@@ -106,10 +104,10 @@ class ProjectionsTab(QWidget):
         self._show_selected(self.selector.currentText())
 
     def _sync_selector_for_modality(self) -> None:
-        """Enable each entry only where it has a form: everything for 2D
-        data; the volumetric projections plus Volume (3D) for volumetric.
-        Move the selection off a now-disabled entry -- same pattern as
-        MotionCorrectionTab's method combo."""
+        """Enables each entry only for data it supports: every 2D projection
+        for 2D data, and the volumetric projections plus Volume (3D) for
+        volumetric data. Moves the selection to "Mean" if the current entry
+        was disabled (same pattern as MotionCorrectionTab's method combo)."""
         volumetric = self.state.volumetric
         model = self.selector.model()
         for i, (name, _fn, vfn) in enumerate(_PROJECTIONS):
@@ -155,8 +153,9 @@ class ProjectionsTab(QWidget):
         )
 
     def _show_volume_3d(self) -> None:
-        """The 3D view renders the time-mean volume -- the same (L, W, D)
-        array as the "Mean" projection, so reuse/populate that cache."""
+        """The 3D view renders the time-mean volume. This is the same
+        (L, W, D) array as the "Mean" projection, so it shares that cache
+        entry."""
         self._stack.setCurrentWidget(self.volume_view)
         if "Mean" in self._cache:
             self.volume_view.set_volume(self._cache["Mean"])
@@ -169,9 +168,9 @@ class ProjectionsTab(QWidget):
         )
 
     def _set_view(self, projection: np.ndarray) -> None:
-        """A 2D (H, W) projection shows directly; a volumetric (L, W, D)
-        one is shown depth-first so pg.ImageView's slider scrolls through
-        depth."""
+        """Shows a 2D (H, W) projection directly. A volumetric (L, W, D)
+        projection is moved to depth-first order so pg.ImageView's slider
+        scrolls through depth."""
         if projection.ndim == 3:
             self.view.setImage(np.moveaxis(projection, -1, 0))  # (L, W, D) -> (D, L, W)
         else:

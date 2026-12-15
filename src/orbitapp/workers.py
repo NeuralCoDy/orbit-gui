@@ -1,7 +1,7 @@
 """Background execution of long-running orbit operations, ported from
-pyGraFT's graftapp/workers.py. Qt widgets must not block the event loop,
-so anything that takes more than a beat (loading, a projection, motion
-correction, ...) runs on a QThread and reports back via signals.
+pyGraFT's graftapp/workers.py. Qt widgets must not block the event loop, so
+anything slow (loading, a projection, motion correction, ...) runs on a
+QThread and reports back through signals.
 """
 
 from __future__ import annotations
@@ -15,16 +15,14 @@ from .widgets import BusyBar
 
 
 class FunctionWorker(QThread):
-    """Runs an arbitrary callable off the GUI thread. self.fn/args/kwargs
-    are cleared once run() has actually called fn (see _drop_call_args) --
-    don't read them expecting to find "what this worker ran" after the
-    fact; they exist only to get the call into run()'s own background
-    thread."""
+    """Runs a callable off the GUI thread. self.fn, self.args and
+    self.kwargs are cleared once fn returns or raises (see _drop_call_args),
+    so they cannot be used afterward to see what the worker ran."""
 
     finished_ok = Signal(object)
     failed = Signal(str)
     warning = Signal(str)
-    progress = Signal(int, int)  # (done, total) -- see run_worker's on_progress=True
+    progress = Signal(int, int)  # (done, total); see run_worker's on_progress=True
 
     def __init__(self, fn: Callable, *args: Any, parent=None, **kwargs: Any) -> None:
         super().__init__(parent)
@@ -41,19 +39,12 @@ class FunctionWorker(QThread):
             self._drop_call_args()
             self.failed.emit(f"{type(exc).__name__}: {exc}")
             return
-        # Drop our own copies of fn/args/kwargs now that fn has already
-        # consumed them -- run_worker's own docstring says the caller
-        # must keep the returned worker referenced (self.worker = ...)
-        # so it isn't garbage-collected mid-run, but that means a
-        # FINISHED worker stays referenced (and alive) for the rest of
-        # that tab's lifetime too, pinning whatever was passed in right
-        # alongside it -- typically a full movie-sized array. Confirmed
-        # via a real 5-stage pipeline run on the real default dataset:
-        # every StageTab's own self.worker was still holding a full
-        # movie-sized array this way, long after its result had already
-        # been delivered and rendered -- the single largest remaining
-        # contributor to that pipeline's overall memory footprint even
-        # after clearing every OTHER stale movie reference we'd found.
+        # Drop the references to fn/args/kwargs. Callers keep the worker
+        # referenced (self.worker = run_worker(...)) so it is not garbage-
+        # collected mid-run, which also keeps a finished worker and its
+        # arguments (usually a full movie array) alive. In a 5-stage run on
+        # the default dataset, each stage tab's finished worker still held a
+        # movie-sized array this way, the largest remaining memory use.
         self._drop_call_args()
         for w in caught:
             self.warning.emit(str(w.message))
@@ -69,28 +60,26 @@ def run_worker(
     busy_bar: BusyBar, message: str, fn: Callable, *args: Any, on_success: Callable, on_failure: Callable,
     on_progress: bool = False, **kwargs: Any,
 ) -> FunctionWorker:
-    """Starts ``busy_bar``, runs ``fn(*args, **kwargs)`` on a background
-    FunctionWorker, and wires its result/failure signals -- the "launch
-    a long-running orbit call" sequence every tab needs. Caller must
-    keep the returned worker referenced (e.g. ``self.worker = run_worker(...)``)
-    so it isn't garbage-collected mid-run.
+    """Start ``busy_bar``, run ``fn(*args, **kwargs)`` on a background
+    FunctionWorker, and connect its success and failure signals to
+    ``on_success`` and ``on_failure``. The caller must keep the returned
+    worker referenced (e.g. ``self.worker = run_worker(...)``) so it is not
+    garbage-collected mid-run.
 
-    ``on_progress=True`` is for an ``fn`` that accepts a
-    ``progress_callback`` keyword (a ``(done, total) -> None`` callback,
-    e.g. load_volumetric_tiff_folder) -- it's given ``worker.progress.emit``,
-    safe to call from ``fn``'s background thread (Qt auto-queues
-    cross-thread signal emits), wired straight to ``busy_bar.set_progress``
-    so the bar shows real progress instead of guessing from elapsed time.
+    ``on_progress=True`` is for an ``fn`` that takes a ``progress_callback``
+    keyword (a ``(done, total) -> None`` callback, e.g.
+    load_volumetric_tiff_folder). It is passed ``worker.progress.emit``,
+    which is safe to call from the background thread (Qt queues signals
+    across threads) and is connected to ``busy_bar.set_progress``, so the
+    bar shows actual progress.
 
-    ``worker.wait()`` before invoking the caller's handler matters: our
-    finished_ok/failed signals are emitted from inside run(), queued to
-    the GUI thread, which can be delivered a moment before the OS thread
-    has actually finished unwinding -- if the handler then replaces this
-    reference (e.g. self.worker = run_worker(...) again), Python can
-    garbage-collect a QThread Qt still considers running, which aborts
-    the process. wait() blocks until it's genuinely done first (near-
-    instant here, since run() has already returned by the time either
-    signal fires).
+    Each handler first calls ``worker.wait()``. The signals are emitted
+    inside run() and queued to the GUI thread, so they can arrive before the
+    thread has finished. If the handler then replaces the reference (e.g.
+    self.worker = run_worker(...) again), Python can garbage-collect a
+    QThread that Qt still considers running, which aborts the process.
+    wait() returns almost at once, since emitting is the last thing run()
+    does.
     """
     busy_bar.start(message)
     worker = FunctionWorker(fn, *args, **kwargs)

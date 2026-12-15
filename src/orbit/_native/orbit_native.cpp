@@ -1,8 +1,9 @@
-// Multi-threaded native accelerators (pybind11 binding) for orbit's
-// per-pixel projections: local-correlation image and half-sample mode.
-// Pure-Python/numpy fallbacks: orbit.projections.local_correlation_projection
-// / orbit.projections.mode_projection (used automatically if this
-// extension isn't built -- see build_native.sh).
+// Native accelerators (pybind11 binding) for orbit: the local-correlation
+// image and per-pixel half-sample mode (multi-threaded), OASIS AR(1)
+// deconvolution, and the per-pixel Ljung-Box Q statistic (multi-threaded).
+// The pure-Python/numpy versions in orbit.projections, orbit.cnmf_deconvolution
+// and orbit.ljung_box are used automatically if this extension is not built
+// (see build_native.sh).
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 
@@ -16,8 +17,8 @@ namespace py = pybind11;
 
 // Splits [0, height) into up to hardware_concurrency() row ranges and
 // runs `work(row_start, row_end)` on each in its own thread, with the
-// GIL released for the duration (both kernels below are pure C++/no
-// Python calls in the hot loop).
+// GIL (Python's global interpreter lock) released throughout. The kernels
+// that use this make no Python calls in their loops.
 template <typename Work>
 static void parallel_over_rows(int height, Work work) {
     unsigned int n_threads = std::min<unsigned int>(std::max(1u, std::thread::hardware_concurrency()), height);
@@ -105,10 +106,10 @@ py::array_t<float> local_correlation(py::array_t<float, py::array::c_style | py:
 
 // ---------------------------------------------------------------------
 // half_sample_mode: Bickel & Fruehwirth (2006) half-sample mode, applied
-// per-pixel across time. Direct port of orbit.projections._half_sample_mode_1d
-// -- see that function's docstring for algorithm details/provenance.
-// Recursive/sequential per trace (can't vectorize the way mean/variance
-// can), so this is the case where a compiled kernel matters most.
+// per pixel across time. Direct port of orbit.projections._half_sample_mode_1d
+// (see its docstring for the algorithm and its source). Each step depends on
+// the previous one, so it cannot be vectorized like mean or variance, which
+// is why a compiled kernel helps most here.
 // ---------------------------------------------------------------------
 
 static double half_sample_mode_1d(std::vector<double> &x) {
@@ -133,7 +134,7 @@ static double half_sample_mode_1d(std::vector<double> &x) {
         size_t min_j = 0;
         for (size_t j = 0; j < n_widths; ++j) {
             double width = x[offset + N - 1 + j] - x[offset + j];
-            if (width < min_width) {  // strict "<", matches first occurrence (ties keep the earliest j)
+            if (width < min_width) {  // strict "<": ties keep the earliest j, matching np.argmin
                 min_width = width;
                 min_j = j;
             }
@@ -180,10 +181,9 @@ py::array_t<float> half_sample_mode(py::array_t<float, py::array::c_style | py::
 
 // ---------------------------------------------------------------------
 // oasis_ar1: exact AR(1) OASIS deconvolution (pool-adjacent-violators),
-// direct port of orbit.cnmf_deconvolution.oasis_ar1 -- see that
-// docstring for the algorithm and why a compiled kernel matters here
-// (same "inherently sequential per trace" reasoning as half_sample_mode
-// above).
+// direct port of orbit.cnmf_deconvolution.oasis_ar1. See that docstring for
+// the algorithm and why a compiled kernel helps (like half_sample_mode, it
+// is sequential within a trace). Single-threaded, with the GIL released.
 // ---------------------------------------------------------------------
 
 struct OasisPool {
@@ -249,12 +249,12 @@ py::tuple oasis_ar1(py::array_t<double, py::array::c_style | py::array::forcecas
 
 // ---------------------------------------------------------------------
 // ljung_box_q_statistic: per-pixel Ljung-Box Q statistic across a whole
-// (H, W, T) movie, parallelized over rows the same way local_correlation
-// and half_sample_mode are above. See orbit.ljung_box for the test
-// itself (lag exclusion, the chi-squared p-value/pass decision) -- this
-// only computes Q per pixel, since that O(H*W*T*n_lags) sum is the
-// expensive part; scipy.stats.chi2.sf on the returned (H, W) array is
-// already cheap and stays in Python.
+// (H, W, T) movie, split over rows like local_correlation and
+// half_sample_mode above. See orbit.ljung_box for the test itself (lag
+// exclusion, the chi-squared p-value and pass/fail). This computes only Q
+// per pixel, because that O(H*W*T*n_lags) sum is the expensive part.
+// scipy.stats.chi2.sf on the returned (H, W) array is cheap and stays in
+// Python.
 // ---------------------------------------------------------------------
 
 static void ljung_box_rows(const double *movie, double *q_out, int height, int width, int n_frames, int n_exclude,

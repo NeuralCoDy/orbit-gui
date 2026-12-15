@@ -42,9 +42,9 @@ def test_method_comparison_dialog_renders_motion_metric_columns():
 
 
 def test_parameter_sweep_dialog_defaults_to_motion_metrics():
-    # Regression check: motion_correction_tab.py's own call site doesn't
-    # pass metric_columns/render_metrics -- the default must still match
-    # what MethodComparisonDialog shows.
+    # Regression check: motion_correction_tab.py does not pass
+    # metric_columns/render_metrics, so the default must match what
+    # MethodComparisonDialog shows.
     dialog = ParameterSweepDialog([_MOTION_CANDIDATE], "Rigid")
     assert dialog.table.columnCount() == len(("Rank", "Parameters", *MOTION_METRIC_COLUMNS))
     assert dialog.table.item(0, 2).text() == f"{motion_metric_values(_MOTION_CANDIDATE)[0]}"

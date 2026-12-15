@@ -8,9 +8,9 @@ from orbit.roi_extraction_graft import graft_source_extraction, patch_graft_sour
 
 
 def _synthetic_cell_movie(height=30, width=30, n_frames=150, seed=0):
-    """A movie with two well-separated "cell" blobs against noisy
-    background -- same shape/contrast this session's CNMF/PCA-ICA tests
-    already use, for comparable convergence difficulty."""
+    """A movie with two well-separated "cell" blobs on a noisy background.
+    Same shape and contrast as the CNMF/PCA-ICA test movies, so convergence
+    is comparably hard."""
     rng = np.random.default_rng(seed)
     movie = rng.standard_normal((height, width, n_frames)).astype(np.float64) * 0.1 + 1.0
     movie[5:10, 5:10, :] += 3 * np.clip(rng.standard_normal(n_frames), 0, None)
@@ -28,11 +28,11 @@ def _near_both_blobs(masks) -> bool:
 def test_graft_source_extraction_recovers_both_synthetic_blobs():
     movie = _synthetic_cell_movie()
 
-    # n_dict/max_learn chosen generously (not GraFT's own defaults) --
-    # confirmed empirically to converge reliably (5/5 trials) on this
-    # small synthetic movie; GraFT's compiled OpenMP solver has some
-    # run-to-run floating-point non-determinism even with a fixed rng
-    # seed, so this needs real headroom, not just-barely-enough iterations.
+    # n_dict/max_learn are set generously (not GraFT's defaults). These
+    # values converged in 5/5 trials on this small synthetic movie. GraFT's
+    # compiled OpenMP solver gives slightly different floating-point results
+    # from run to run even with a fixed rng seed, so the iteration count
+    # needs headroom.
     result = graft_source_extraction(movie, n_dict=10, max_learn=400, rng=np.random.default_rng(0))
 
     assert len(result.masks) == len(result.traces)
@@ -41,10 +41,9 @@ def test_graft_source_extraction_recovers_both_synthetic_blobs():
 
 
 def test_graft_source_extraction_traces_are_measured_not_the_model_reconstruction():
-    # ROI.trace should be the actual masked-mean signal from the movie
-    # (matching every other extraction method's convention), not GraFT's
-    # own learned temporal dictionary column -- a model fit, not the
-    # measurement.
+    # ROI.trace should be the masked mean of the movie (the convention of
+    # every other extraction method), not GraFT's learned temporal
+    # dictionary column, which is a model fit rather than the measurement.
     movie = _synthetic_cell_movie()
     result = graft_source_extraction(movie, n_dict=10, max_learn=400, rng=np.random.default_rng(0))
 

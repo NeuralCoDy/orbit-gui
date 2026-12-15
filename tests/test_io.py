@@ -27,13 +27,11 @@ def test_load_npy_mmap_returns_a_real_memmap(tmp_path):
 
 
 def test_load_tiff_stack_without_mmap_is_never_a_memmap_even_though_the_loader_tries_one_internally(tmp_path):
-    # _load_tiff_stack opportunistically tries tifffile.memmap() even
-    # when mmap=False was requested (fewer copies either way) -- a real
-    # memmap result from that internal attempt must not leak out as the
-    # return value unless the caller actually asked for mmap=True, or
-    # every ordinary (non-memmap) load of a well-formed contiguous TIFF
-    # would silently come back disk-backed instead of a plain in-RAM
-    # array, which downstream code relies on by default.
+    # _load_tiff_stack tries tifffile.memmap() even when mmap=False (it makes fewer
+    # copies). That memory-mapped result must not be returned unless the caller asked for
+    # mmap=True. Otherwise every ordinary load of a contiguous TIFF would come back
+    # disk-backed instead of as an in-memory array, which downstream code expects by
+    # default.
     tifffile = pytest.importorskip("tifffile")
 
     frames = np.arange(3 * 5 * 4, dtype="uint16").reshape(3, 5, 4)
@@ -156,10 +154,9 @@ def test_load_mat_v5_roundtrip(tmp_path):
 
 
 def test_load_mat_v73_undoes_matlabs_hdf5_axis_reversal(tmp_path):
-    # MATLAB v7.3 .mat files are HDF5, but MATLAB's own writer stores
-    # arrays axis-reversed relative to their MATLAB size() (HDF5 is
-    # row-major, MATLAB column-major) -- hdf5storage reproduces that
-    # real MATLAB-compatible layout, unlike a plain h5py-written file.
+    # MATLAB v7.3 .mat files are HDF5, but MATLAB stores arrays with their axes reversed
+    # relative to MATLAB's size(), because HDF5 is row-major and MATLAB is column-major.
+    # hdf5storage writes that MATLAB layout, while a plain h5py file does not.
     hdf5storage = pytest.importorskip("hdf5storage")
 
     movie = np.arange(4 * 5 * 6, dtype=float).reshape(4, 5, 6)  # (H, W, T) per MATLAB's size()
@@ -177,10 +174,9 @@ def test_load_mat_v73_skips_refs_group_and_metadata(tmp_path):
 
     movie = np.arange(4 * 5 * 6, dtype=float).reshape(4, 5, 6)
     path = tmp_path / "movie_v73_multi.mat"
-    # A string variable forces hdf5storage to emit a "#refs#" bookkeeping
-    # group (sorts before "movie" alphabetically) alongside a small
-    # unrelated numeric variable -- both must be skipped in favor of the
-    # much larger movie array.
+    # A string variable makes hdf5storage write a "#refs#" bookkeeping group, which sorts
+    # before "movie" alphabetically. Together with a small unrelated numeric variable,
+    # both must be skipped in favor of the much larger movie array.
     hdf5storage.savemat(
         str(path), {"movie": movie, "framerate": 30.0, "note": "hello"}, format="7.3", matlab_compatible=True
     )

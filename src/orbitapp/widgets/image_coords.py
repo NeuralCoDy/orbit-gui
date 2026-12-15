@@ -1,15 +1,13 @@
-"""Scene-position <-> array-index conversion for an interactive image
-click, robust to pyqtgraph's *global* imageAxisOrder config -- which
-third-party widgets can silently flip as a side effect of being
-constructed anywhere earlier in the process (confirmed: instantiating
-movieslider's MovieSliderWidget, used by LoadTab/StagePanel/
-ImageSlideshow, switches it from the default 'col-major' to
-'row-major' application-wide). Every plain image *display* in this app
-is unaffected by that (setImage/render both just follow whatever the
-current convention is, consistently), but code that converts a click's
-scene position into an array (row, col) -- or the reverse, placing a
-marker at a given array index -- must ask the specific ImageItem what
-convention it actually got constructed under, not assume one.
+"""Conversion between a scene position and an array index for clicks on an image.
+
+pyqtgraph's imageAxisOrder setting is global, and third-party widgets can change it as a
+side effect of being constructed anywhere earlier in the process. For example, creating
+movieslider's MovieSliderWidget (used by LoadTab, StagePanel and ImageSlideshow) switches
+it from the default 'col-major' to 'row-major' for the whole application. Plain image
+display is unaffected, because setImage and rendering both follow the current setting
+consistently. Code that converts a click's scene position into an array (row, col), or
+places a marker at a given array index, must instead ask the specific ImageItem which axis
+order it was constructed with.
 """
 
 from __future__ import annotations
@@ -27,17 +25,16 @@ def scene_pos_to_pixel(image_item: pg.ImageItem, view_box: pg.ViewBox, scene_pos
 
 
 def pixel_to_data_pos(image_item: pg.ImageItem, row: float, col: float) -> tuple[float, float]:
-    """(x, y) data/view coordinates for array index (row, col) -- the
-    inverse of scene_pos_to_pixel's axis assignment, for placing a
-    marker/scatter point so it visually lands on that exact pixel."""
+    """(x, y) view coordinates for array index (row, col). This is the inverse of
+    scene_pos_to_pixel's axis assignment, used to place a marker on that exact pixel."""
     if image_item.axisOrder == "row-major":
         return col, row
     return row, col
 
 
 def pixels_to_data_pos(image_item: pg.ImageItem, rows: list[float], cols: list[float]) -> tuple[list[float], list[float]]:
-    """Vectorized pixel_to_data_pos for several points at once -- (xs, ys)
-    ready for ScatterPlotItem.setData(xs, ys)."""
+    """pixel_to_data_pos for several points at once. Returns (xs, ys) ready for
+    ScatterPlotItem.setData(xs, ys)."""
     if image_item.axisOrder == "row-major":
         return list(cols), list(rows)
     return list(rows), list(cols)

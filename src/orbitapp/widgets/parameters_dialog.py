@@ -1,13 +1,11 @@
-"""Reusable "Parameters..." popup: a small modal dialog wrapping a
-QFormLayout, opened from a single button rather than sprawling a stage
-tab's full parameter set across the main panel. Any stage tab with
-per-algorithm parameters (motion correction, denoising, ...) should
-build one of these instead of embedding the form directly.
+"""Reusable "Parameters..." popup: a small dialog wrapping a QFormLayout, opened from one
+button so a stage tab's full parameter set does not crowd the main panel. Any stage tab
+with per-algorithm parameters (motion correction, denoising, ...) should build one of these
+instead of embedding the form directly.
 
-Rows can be tagged with a ``group`` (e.g. one per algorithm a method
-dropdown can select) and shown/hidden together via set_group_visible --
-so a tab with several algorithms, each with its own irrelevant-to-the-
-others parameters, only shows the ones that currently apply.
+Rows can be tagged with a ``group`` (e.g. one per algorithm in a method dropdown) and
+shown or hidden together with set_group_visible. A tab with several algorithms then shows
+only the parameters of the selected one.
 """
 
 from __future__ import annotations
@@ -40,7 +38,7 @@ class ParametersDialog(QDialog):
             self.form.setRowVisible(widget, visible)
 
     def show_only_group(self, group: str) -> None:
-        """Shows ``group``'s rows and hides every other known group's --
-        the common case of "one algorithm selected, show just its params"."""
+        """Shows ``group``'s rows and hides the rows of every other group (the usual case of
+        showing only the selected algorithm's parameters)."""
         for other in self._rows_by_group:
             self.set_group_visible(other, other == group)

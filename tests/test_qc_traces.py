@@ -7,9 +7,9 @@ def test_qc_trace_samples_finds_separated_peak_and_low_correlation_locations():
     height, width, n_frames = 40, 40, 60
     rng = np.random.default_rng(7)
     movie = rng.standard_normal((height, width, n_frames)) * 0.1
-    # Two well-separated correlated "cell" blobs, each internally
-    # coherent, against uncorrelated background noise -- an unambiguous
-    # local-correlation peak in each blob, far apart in the FOV.
+    # Two well-separated "cell" blobs, each sharing one trace across its
+    # pixels, on uncorrelated background noise. This gives a clear
+    # local-correlation peak in each blob, far apart in the field of view.
     movie[5:10, 5:10, :] += rng.standard_normal(n_frames)
     movie[30:35, 30:35, :] += rng.standard_normal(n_frames)
     denoised = movie * 0.5  # arbitrary stand-in for "after"

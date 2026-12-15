@@ -24,7 +24,7 @@ def test_roi_from_seed_local_corr_threshold_recovers_the_seeded_blob():
     assert result.mask[7, 7]  # the clicked pixel is included
     assert result.mask.sum() > 0
     assert result.trace.shape == (movie.shape[2],)
-    # the mask should stay within (or very near) the blob's own footprint
+    # the mask should stay within (or very near) the blob's footprint
     assert result.mask[5:10, 5:10].sum() >= result.mask.sum() * 0.5
 
 

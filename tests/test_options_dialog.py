@@ -106,4 +106,4 @@ def test_unchecking_the_only_active_color_re_checks_it():
     dialog._color_checks["t_geco1_blue"].setChecked(False)
 
     assert dialog._color_checks["t_geco1_blue"].isChecked()
-    assert colors == []  # refusing the uncheck shouldn't emit a spurious change
+    assert colors == []  # refusing the uncheck must not emit a spurious change

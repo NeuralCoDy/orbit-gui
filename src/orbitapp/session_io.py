@@ -1,26 +1,23 @@
 """Session save/load: two HDF5 files per session.
 
-- **Pipeline file** (always written): the reproducibility "recipe" --
-  ordered committed steps with their exact parameters, correlation-based
-  ROIs' seed_loc/threshold in the order they were added, batch methods'
-  (PCA-ICA/CNMF) shared parameters, and ROI Validation's last-used
-  auto-classify/Run-SEUDO parameters. No movie or ROI mask/trace arrays
-  -- small, portable, meant for provenance/reproducibility.
-- **Output file** (written only on a "full save"): the actual derived
-  results -- ROI masks/traces/spike_traces/neuropil_traces, each
-  committed stage's headline QC metrics, and ROI Validation's actual
-  per-transient classification/is_artifact/times.
+- **Pipeline file** (always written): the recipe for reproducing the run.
+  It holds the committed steps in order with their parameters, each ROI's
+  id, method, status, seed_loc and params (for correlation ROIs, the
+  seed and threshold; for batch methods, the method's parameters), and
+  ROI Validation's last-used auto-classify and Run-SEUDO parameters. It
+  holds no movie and no ROI mask or trace arrays, so it stays small.
+- **Output file** (written only on a "full save"): the results. ROI
+  masks, traces, spike traces and neuropil traces, each committed stage's
+  summary quality-control metrics, and ROI Validation's transient times,
+  classifications and is_artifact flags.
 
-Movies themselves are deliberately never saved (by explicit design
-decision) -- reloading a session re-associates with the original movie
-via its recorded path (AppState.data_path) rather than duplicating
-(often huge) pixel data.
+Movies are never saved, by design. Loading a session reloads the original
+movie from its recorded path (AppState.data_path) instead of storing a
+copy of the (often very large) pixel data.
 
-Both files use small JSON-encoded string attributes for nested
-dicts/lists (params, metrics, seed_loc) -- a standard, simple way to
-carry arbitrary metadata in HDF5 without inventing a bespoke
-group-per-key encoding, and real HDF5 datasets for the numeric arrays
-(masks, traces, transient times).
+Nested dicts and lists (params, metrics, seed_loc) are stored as JSON
+string attributes, and numeric arrays (masks, traces, transient times) as
+HDF5 datasets.
 """
 
 from __future__ import annotations

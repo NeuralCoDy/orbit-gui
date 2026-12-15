@@ -1,13 +1,10 @@
-"""Shared base for a ranked-candidates results dialog (MethodComparisonDialog,
-ParameterSweepDialog): a QTableWidget of a rank_candidates-shaped result
-list (orbit.motion_selection or orbit.denoising_selection), letting the
-user inspect and pick one row to hand back to the caller. Never applies
-or commits anything itself -- same "candidate until the user acts on
-it" principle as every StageTab. Subclasses differ in their window
-title, header text, the one extra column (which method, or which
-parameter combination), and which domain's own metric columns to show
--- everything about the table itself (layout, selection behavior, the
-Use/Close buttons) is identical between them, so it lives here once.
+"""Shared base for the ranked-candidates results dialogs (MethodComparisonDialog,
+ParameterSweepDialog). Shows a table of a rank_candidates result list (from
+orbit.motion_selection or orbit.denoising_selection) and lets the user pick one row to
+return to the caller. Like every StageTab, it never applies or commits anything itself.
+Subclasses set the window title, header text, one extra column (the method or the
+parameter combination) and the metric columns. The table layout, selection behavior and
+Use/Close buttons live here.
 """
 
 from __future__ import annotations
@@ -51,7 +48,7 @@ class RankedCandidatesDialog(QDialog):
             for col, value in enumerate(values):
                 self.table.setItem(row, col, QTableWidgetItem(value))
         self.table.resizeColumnsToContents()
-        self.table.selectRow(0)  # rank_candidates already sorted best-first
+        self.table.selectRow(0)  # rank_candidates returns rows sorted best first
         outer.addWidget(self.table)
 
         buttons_row = QHBoxLayout()

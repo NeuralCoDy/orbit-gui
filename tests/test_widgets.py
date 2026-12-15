@@ -56,7 +56,7 @@ def test_stage_panel_has_before_after_image_views():
 
 def test_stage_panel_play_movie_is_a_noop_without_a_movie_set():
     panel = StagePanel()
-    panel._play_movie("before")  # no movie set yet -- must not raise or create a player
+    panel._play_movie("before")  # no movie set yet; must not raise or create a player
     assert panel._players["before"] is None
 
 
@@ -111,8 +111,8 @@ def test_stage_panel_extra_movie_button_sits_beside_play_movie_not_below_it():
     panel = StagePanel(before_title="Raw", after_title="Corrected")
     panel.add_extra_movie_button("after", "residual", "Play Residual Movie")
 
-    # Both buttons share the "after" column's one button row (side by
-    # side), not stacked as separate rows in the column's own layout.
+    # Both buttons sit side by side in the "after" column's one button row,
+    # not stacked as separate rows in the column's layout.
     after_row = panel._button_rows["after"]
     assert after_row.count() == 2
     assert after_row.itemAt(0).widget().text() == "Play Movie"
@@ -125,12 +125,11 @@ def test_stage_panel_extra_movie_button_sits_beside_play_movie_not_below_it():
 
 
 def test_clear_candidate_movies_releases_after_and_every_extra_slot():
-    # Regression test: a stage's extra movie slot (e.g. Denoising's
-    # residual, added via add_extra_movie_button) used to be invisible
-    # to StageTab's own stale-candidate cleanup, which only knew about
-    # "after" -- so that slot's full-size array stayed referenced
-    # forever once rendered even once. clear_candidate_movies is what
-    # StageTab._clear_stale_candidate now calls instead.
+    # Regression test: a stage's extra movie slot (e.g. Denoising's residual,
+    # added via add_extra_movie_button) must be released along with "after".
+    # If the cleanup only cleared "after", that slot's full-size array would
+    # stay referenced forever after one render. StageTab._clear_stale_candidate
+    # calls clear_candidate_movies for this.
     panel = StagePanel(before_title="Raw", after_title="Corrected")
     panel.add_extra_movie_button("after", "residual", "Play Residual Movie")
     panel.set_before_movie(np.zeros((5, 5, 3)))
@@ -141,7 +140,7 @@ def test_clear_candidate_movies_releases_after_and_every_extra_slot():
 
     assert panel._movies["after"] is None
     assert panel._movies["residual"] is None
-    # "before" previews the current input, not a candidate -- untouched
+    # "before" previews the current input, not a candidate, so it stays
     assert panel._movies["before"] is not None
 
 
@@ -242,7 +241,7 @@ def test_busy_bar_set_message_updates_text_without_resetting_progress():
     bar.set_message("Rendering...")
 
     assert bar.label.text() == "Rendering..."
-    assert bar.bar.value() == value_before  # unchanged -- still the same continuous operation
+    assert bar.bar.value() == value_before  # unchanged; still the same continuous operation
     assert bar.bar.isVisibleTo(bar) is True
 
 
@@ -404,7 +403,7 @@ def test_image_slideshow_next_prev_wrap_around():
 
 def test_image_slideshow_view_large_is_a_noop_without_a_stack():
     show = ImageSlideshow()
-    show._view_large()  # no stack set yet -- must not raise or create a player
+    show._view_large()  # no stack set yet; must not raise or create a player
     assert show._player is None
 
 
@@ -495,7 +494,7 @@ def test_roi_review_panel_accept_remainder_only_touches_still_pending_rois():
     panel._set_pending_status("accepted")
 
     assert rois[0].status == "rejected"  # untouched
-    assert rois[1].status == "accepted"  # was pending -> now accepted
+    assert rois[1].status == "accepted"  # was pending, now accepted
     assert rois[2].status == "accepted"  # already accepted, untouched (but still "accepted")
     assert changes == [(1, "accepted")]  # only the pending one actually changed
 
@@ -524,7 +523,7 @@ def test_roi_review_panel_delete_all_rejected_removes_only_rejected_rois():
     panel._delete_all_rejected()
 
     assert sorted(deleted) == [0, 2]
-    assert len(rois) == 1  # panel._rois is the same list object -- mutated in place
+    assert len(rois) == 1  # panel._rois is the same list object, mutated in place
     assert rois[0].id == 1
 
 
@@ -593,9 +592,9 @@ def test_roi_review_panel_replacing_the_preview_replots_its_trace():
 
 
 def test_roi_review_panel_selecting_a_roi_highlights_it_in_the_fov_panel():
-    # The merged FOV/Selected-ROI panel highlights whichever ROI is
-    # selected -- from the table or the Current ROIs view -- and clears
-    # once it's gone from the collection.
+    # The merged FOV/Selected-ROI panel highlights the selected ROI (picked
+    # from the table or the Current ROIs view). The highlight clears once
+    # the ROI is removed from the collection.
     panel = ROIReviewPanel()
     panel.set_candidates([_make_roi(0), _make_roi(1)])
 
@@ -626,6 +625,6 @@ def test_roi_review_panel_delete_selected_removes_from_collection_and_emits():
     panel._delete_selected()
 
     assert deleted == [0]
-    assert len(rois) == 1  # panel._rois is the same list object -- mutated in place
+    assert len(rois) == 1  # panel._rois is the same list object, mutated in place
     assert rois[0].id == 1
     assert panel.table.rowCount() == 1

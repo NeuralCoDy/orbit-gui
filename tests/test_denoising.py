@@ -54,11 +54,10 @@ def test_denoise_wavelet_space_reduces_noise():
 
 
 def test_denoise_wavelet_time_is_independent_of_row_block_size(monkeypatch):
-    # _denoise_wavelet_batch now processes rows (pixels) in blocks sized
-    # by _WAVELET_BLOCK_BYTES rather than handing pywt the whole movie
-    # at once (see that function's docstring) -- each row's wavelet
-    # decomposition is independent of every other row, so the result
-    # must be identical no matter how the rows are split into blocks.
+    # _denoise_wavelet_batch processes rows (pixels) in blocks sized by
+    # _WAVELET_BLOCK_BYTES instead of passing pywt the whole movie (see its docstring).
+    # Each row's wavelet decomposition is independent of the others, so the result must
+    # be identical however the rows are split into blocks.
     movie, _clean = _noisy_step_movie(height=12, width=12, n_frames=64, seed=2)
 
     monkeypatch.setattr(_denoising, "_WAVELET_BLOCK_BYTES", 1)  # one row per block
@@ -95,8 +94,8 @@ def test_denoise_gaussian_temporal_only_reduces_noise_and_preserves_shape():
 
 
 def test_denoise_gaussian_temporal_only_does_not_blur_across_pixels():
-    # Two pixels with very different, noise-free constant traces --
-    # temporal-only smoothing (spatial_sigma=0) must not average them together.
+    # Two pixels with very different, noise-free constant traces. Temporal-only smoothing
+    # (spatial_sigma=0) must not average them together.
     movie = np.zeros((2, 1, 20))
     movie[0, 0, :] = 1.0
     movie[1, 0, :] = 100.0
@@ -122,8 +121,8 @@ def test_denoise_gaussian_spatial_only_reduces_noise():
 
 
 def test_denoise_gaussian_spatial_only_does_not_blur_across_time():
-    # Two frames with very different, noise-free constant values --
-    # spatial-only smoothing (temporal_sigma=0) must not average them together.
+    # Two frames with very different, noise-free constant values. Spatial-only smoothing
+    # (temporal_sigma=0) must not average them together.
     movie = np.zeros((10, 10, 2))
     movie[:, :, 0] = 1.0
     movie[:, :, 1] = 100.0
@@ -146,8 +145,8 @@ def test_denoise_gaussian_both_axes_smooths_space_and_time():
 def test_denoise_median_removes_salt_and_pepper_spikes():
     rng = np.random.default_rng(5)
     movie = np.full((10, 10, 10), 5.0)
-    # a handful of isolated extreme spikes -- classic case a median
-    # filter should remove but a Gaussian blur would only smear around
+    # A few isolated extreme spikes: a median filter should remove them, while a Gaussian
+    # blur would only spread them out.
     spike_idx = rng.integers(0, 10, size=(20, 3))
     for i, j, t in spike_idx:
         movie[i, j, t] = 1000.0
@@ -160,9 +159,9 @@ def test_denoise_median_removes_salt_and_pepper_spikes():
 
 
 def test_denoise_median_time_window_one_is_spatial_only():
-    # time_window=1 means no temporal reach -- a single-frame spike must
-    # survive as long as it's not surrounded spatially, since only that
-    # frame's own neighborhood is ever considered.
+    # time_window=1 means the filter uses only the current frame. A single-frame spike is
+    # removed as a spatial outlier within its own frame, and neighboring frames are left
+    # unchanged.
     movie = np.full((10, 10, 3), 5.0)
     movie[5, 5, 1] = 1000.0
 
@@ -211,8 +210,8 @@ def test_residual_energy_fraction_is_block_size_independent(monkeypatch):
 
 
 def test_residual_autocorrelation_failures_zero_for_a_perfect_denoise():
-    # An exactly-zero residual (denoised == original) is constant --
-    # ljung_box_test_movie always passes a constant trace trivially.
+    # A zero residual (denoised == original) is constant, and ljung_box_test_movie always
+    # passes a constant trace.
     rng = np.random.default_rng(0)
     movie = rng.standard_normal((4, 4, 200))
     n_failed, n_total = residual_autocorrelation_failures(movie, movie)
@@ -221,9 +220,8 @@ def test_residual_autocorrelation_failures_zero_for_a_perfect_denoise():
 
 
 def test_residual_autocorrelation_failures_flags_removed_signal():
-    # Denoising that also subtracts a genuine slow signal (not just
-    # noise) leaves that signal's structure behind in the residual --
-    # every pixel's residual should then fail the whiteness test.
+    # Denoising that also removes a real slow signal (not just noise) leaves that signal in
+    # the residual, so every pixel's residual should fail the whiteness test.
     rng = np.random.default_rng(1)
     height, width, n_frames = 4, 4, 200
     movie = rng.standard_normal((height, width, n_frames))
@@ -235,11 +233,10 @@ def test_residual_autocorrelation_failures_flags_removed_signal():
 
 
 def test_residual_autocorrelation_failures_is_block_size_independent(monkeypatch):
-    # When no `residual` is passed in, the function now builds and tests
-    # it one row-block at a time (see its docstring) instead of as a
-    # single whole-movie array -- each pixel's test is independent of
-    # every other pixel's, so the failure count must not depend on how
-    # the rows are split into blocks.
+    # When no `residual` is passed in, the function builds and tests it one block of rows
+    # at a time (see its docstring) instead of as one whole-movie array. Each pixel's test
+    # is independent of the others, so the failure count must not depend on how the rows
+    # are split into blocks.
     rng = np.random.default_rng(4)
     height, width, n_frames = 10, 6, 200
     before = rng.standard_normal((height, width, n_frames))
@@ -258,11 +255,10 @@ def test_residual_autocorrelation_failures_is_block_size_independent(monkeypatch
 
 
 def test_residual_autocorrelation_failures_accepts_a_precomputed_residual():
-    # DenoisingTab's own _run_and_assess already computes "before -
-    # after" once for display; passing that in as `residual` here must
-    # give the same answer as recomputing it internally -- the whole
-    # point of accepting it is to avoid holding two full-movie-sized
-    # copies of the same array at once (see this function's docstring).
+    # DenoisingTab._run_and_assess already computes "before - after" for display. Passing
+    # it in as `residual` must give the same answer as computing it internally. The
+    # argument exists so two full-movie copies of the same array are not held in memory
+    # at once (see the function's docstring).
     rng = np.random.default_rng(2)
     height, width, n_frames = 4, 4, 200
     before = rng.standard_normal((height, width, n_frames))

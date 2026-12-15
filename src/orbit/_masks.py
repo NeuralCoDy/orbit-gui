@@ -1,5 +1,6 @@
-"""Shared mask-based trace extraction -- used by every ROI source
-(correlation-based, PCA-ICA, CNMF, GraFT) and by neuropil ring computation.
+"""Shared mask helpers: trace extraction, disk masks and footprint
+cleanup. Used by every ROI method (correlation-based, PCA-ICA, CNMF,
+GraFT) and by the neuropil ring computation.
 """
 
 from __future__ import annotations
@@ -23,25 +24,26 @@ def masked_mean_trace(movie: np.ndarray, mask: np.ndarray, frame_limit: int | No
 
 def disk_mask(height: int, width: int, center: tuple[float, float], radius: float) -> np.ndarray:
     """Boolean disk of ``radius`` around ``center`` on a (height, width)
-    grid -- shared by correlation-based seed growth and CNMF's search-
-    radius restricted spatial update."""
+    grid. Shared by correlation-based seed growth and CNMF's spatial
+    update, which is restricted to a search radius."""
     rr, cc = np.ogrid[:height, :width]
     d2 = (rr - center[0]) ** 2 + (cc - center[1]) ** 2
     return d2 <= radius**2
 
 
 def threshold_footprint(footprint: np.ndarray, quantile: float = 0.5) -> np.ndarray:
-    """Drops the bottom ``quantile`` of a footprint's own nonzero weights
-    (least-squares/dictionary-learning noise scattered thinly across a
-    component's support), then keeps only the connected component still
-    covering the peak pixel -- CaImAn's own spatial post-processing
-    cleanup, reused here for any method (CNMF, GraFT) whose raw spatial
-    output is a continuous-valued footprint rather than a clean mask.
+    """Zeros the bottom ``quantile`` of a footprint's nonzero weights, then
+    keeps only the connected region that contains the peak pixel.
 
-    Works on a footprint of any dimensionality (2D for every image-space
-    method; 3D for GraFT's volumetric patches) -- the connectivity
-    structure is built to match ``footprint``'s own ndim (equal to
-    EIGHT_CONNECTED, i.e. identical behavior, when ndim == 2)."""
+    The low weights are mostly fitting noise spread thinly over a
+    component's support. This is CaImAn's spatial post-processing cleanup,
+    reused here for any method (CNMF, GraFT) whose spatial output is a
+    continuous-valued footprint instead of a clean mask.
+
+    Works in any number of dimensions (2D for the image-space methods, 3D
+    for GraFT's volumetric patches). The connectivity structure is a
+    full 3x3x... block matching ``footprint.ndim``, which equals
+    EIGHT_CONNECTED in 2D."""
     if not footprint.any():
         return footprint
     nz = footprint[footprint > 0]

@@ -18,8 +18,9 @@ def _matlab_fspecial_gaussian(hsize: int, sigma: float) -> np.ndarray:
 
 
 def make_seudo_blob(blob_radius: float, clip_height: float = 0.01) -> np.ndarray:
-    """The single normalized Gaussian blob used as the basis function for
-    unmodeled ("blob") activity in SEUDO."""
+    """The Gaussian blob SEUDO uses as the basis function for unmodeled
+    ("blob") activity. Values below clip_height times the peak are set to
+    zero, then the blob is divided by its L2 norm (unit sum of squares)."""
     crop_rad = int(np.ceil(blob_radius * 2.5 + np.finfo(float).eps))
     hsize = crop_rad * 2 + 1
     blob = _matlab_fspecial_gaussian(hsize, blob_radius)
@@ -28,12 +29,10 @@ def make_seudo_blob(blob_radius: float, clip_height: float = 0.01) -> np.ndarray
 
 
 def make_smoothing_kernel(radius: float) -> np.ndarray:
-    """Sum-normalized (not L2-normalized) Gaussian smoothing kernel, for
-    denoising a frame via convolution -- preserves the frame's overall
-    pixel-intensity scale (mirrors _matlab_fspecial_gaussian's own
-    normalization), unlike make_seudo_blob's L2-normalized (sum of squares
-    = 1) SEUDO basis-function convention, which would badly distort a
-    frame's amplitude if used as a plain smoothing filter instead."""
+    """Gaussian smoothing kernel with entries summing to 1, for denoising a
+    frame by convolution. A unit-sum kernel keeps the frame's mean pixel
+    intensity unchanged. make_seudo_blob's kernel has unit L2 norm instead,
+    which would change a frame's amplitude if used as a smoothing filter."""
     crop_rad = int(np.ceil(radius * 2.5 + np.finfo(float).eps))
     hsize = crop_rad * 2 + 1
     return _matlab_fspecial_gaussian(hsize, radius)

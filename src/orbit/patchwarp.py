@@ -1,27 +1,26 @@
 """PatchWarp-style piecewise-affine motion correction (Hattori & Komiyama
-2022, Cell Reports Methods, github.com/ryhattori/PatchWarp) -- a second
-stage after rigid correction that fits an independent affine transform
-per spatial patch per frame, correcting the slow non-uniform distortions
-(tissue drift, dilation, shear) that a single whole-frame rigid shift
-can't.
+2022, Cell Reports Methods, github.com/ryhattori/PatchWarp). After rigid
+correction, a second stage fits a separate affine transform for each
+spatial patch in each frame. This corrects slow, non-uniform distortions
+(tissue drift, dilation, shear) that one whole-frame rigid shift cannot.
 
 The per-patch affine fit (PatchWarp/utils/ecc_patchwarp/ecc_patchwarp.m)
-is a direct application of the ECC algorithm (Evangelidis & Psarakis,
-IEEE PAMI 2008) -- confirmed against the upstream source rather than
-assumed. OpenCV implements the same algorithm natively as
-cv2.findTransformECC, used here instead of hand-porting the MATLAB
-Lucas-Kanade-style iteration; also gives a compiled, well-tested inner
-loop for what would otherwise be the most expensive part of this stage.
+is the ECC algorithm (Evangelidis & Psarakis, IEEE PAMI 2008), as checked
+against the upstream source. OpenCV implements the same algorithm as
+cv2.findTransformECC, which is used here instead of porting the MATLAB
+Lucas-Kanade-style iteration. That also gives a compiled, well-tested
+inner loop for the most expensive part of this stage.
 
-Simplifications vs. upstream: each patch's affine transform is applied
-only to its own non-overlapping "core" region (a wider, overlapping
-"read" region is used just for the ECC fit itself, for more context/
-texture), rather than PatchWarp's overlap-blended stitching; PatchWarp's
-multi-session-split iterative template warm-starting and temporal
-outlier cleanup (median filtering across frames, sudden-jump rejection)
-aren't ported -- each (patch, frame) is fit independently, since the
-rigid pre-pass here already removes most of the large motion that
-warm-starting exists to help with.
+Simplifications compared with upstream:
+- Each patch's affine transform is applied only to its own
+  non-overlapping "core" region. A wider, overlapping "read" region is
+  used only for the ECC fit, to give it more texture. PatchWarp instead
+  blends overlapping patches.
+- PatchWarp's iterative template warm-starting across session splits and
+  its temporal outlier cleanup (median filtering across frames, rejecting
+  sudden jumps) are not ported. Each (patch, frame) is fit independently,
+  because the rigid pass already removes most of the large motion that
+  warm-starting is meant to handle.
 """
 
 from __future__ import annotations
@@ -34,23 +33,21 @@ import numpy as np
 from ._concurrency import available_cpu_count
 from .motion_correction import rigid_motion_correct
 
-_DEFAULT_MAX_WORKERS = 32  # min()'d against available_cpu_count() below, so this only matters on a
-# many-core machine. Each patch's ECC fit/warp (cv2.findTransformECC/cv2.warpAffine) releases the GIL for its own
-# C++ execution and shares no mutable state across frames, so -- unlike CNMF's own process-pool
-# _DEFAULT_MAX_WORKERS (kept small specifically to avoid oversubscribing each worker's OWN BLAS thread
-# pool) -- there's no equivalent oversubscription risk here to cap this against. Measured directly on an
-# 80-core machine: raising this from 8 to 32 cut a 200-frame, 4x4-patch run's own thread-pool stage from
-# ~1.55s to ~0.55s (~2.8x), with 64 workers slightly WORSE than 32 (scheduling/contention overhead
-# outweighing the extra parallelism past that point) -- confirmed bit-identical output at every worker
-# count tried, since frames are independent and each writes to its own non-overlapping array slice.
+_DEFAULT_MAX_WORKERS = 32  # capped by available_cpu_count() below, so this only matters on a
+# many-core machine. Each patch's ECC fit and warp (cv2.findTransformECC, cv2.warpAffine) releases the GIL while
+# running C++ and shares no mutable state across frames. CNMF's process-pool _DEFAULT_MAX_WORKERS is kept small
+# so workers do not oversubscribe their own BLAS thread pools, but there is no such risk here. On an 80-core
+# machine, raising this from 8 to 32 cut the thread-pool stage of a 200-frame, 4x4-patch run from about 1.55 s
+# to 0.55 s (about 2.8x), and 64 workers was slightly slower than 32 (scheduling and contention overhead).
+# The output was bit-identical at every worker count, since each frame writes only its own array slice.
 
 
 def _patch_ranges(size: int, n_patches: int, overlap_frac: float) -> list[tuple[int, int, int, int]]:
     """(core_start, core_end, read_start, read_end) per patch along one
-    axis. ``core`` is this patch's own non-overlapping territory (used
-    to stitch the output back together); ``read`` is ``core`` expanded
-    by the overlap fraction (used for the ECC fit, for more context),
-    clamped to [0, size)."""
+    axis. ``core`` is the patch's own non-overlapping range, used to
+    assemble the output. ``read`` is ``core`` widened on each side by
+    ``overlap_frac`` times the core size (clamped to [0, size)) and is used
+    for the ECC fit."""
     core_size = int(np.ceil(size / n_patches))
     overlap = int(np.ceil(overlap_frac * core_size))
     ranges = []
@@ -66,12 +63,13 @@ def _patch_ranges(size: int, n_patches: int, overlap_frac: float) -> list[tuple[
 def _fit_affine_ecc(
     template: np.ndarray, frame: np.ndarray, n_iterations: int, pyramid_levels: int
 ) -> tuple[np.ndarray, float]:
-    """Affine warp aligning ``frame`` to ``template`` via ECC
-    (cv2.findTransformECC), coarse-to-fine over ``pyramid_levels``
-    (1 = no pyramid). Returns (2x3 warp matrix, final rho); identity +
-    rho=0.0 if ECC fails to converge (e.g. a low-texture patch) --
-    mirrors ecc_patchwarp.m's warp_success handling, without its
-    separate cross-frame temporal cleanup pass."""
+    """Affine warp aligning ``frame`` to ``template`` by ECC
+    (cv2.findTransformECC), coarse to fine over ``pyramid_levels`` image
+    pyramid levels (1 = no pyramid). Returns (2x3 warp matrix, final rho,
+    the ECC correlation). If ECC fails at any level (e.g. a low-texture
+    patch), returns the identity and rho=0.0. This matches
+    ecc_patchwarp.m's warp_success handling, without its separate
+    cross-frame cleanup pass."""
     criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, n_iterations, 1e-4)
 
     pyramid_t = [template]
@@ -90,7 +88,7 @@ def _fit_affine_ecc(
         except cv2.error:
             return np.eye(2, 3, dtype=np.float32), 0.0
         if level > 0:
-            warp_matrix[:, 2] *= 2.0  # translation doubles moving to the next-finer level
+            warp_matrix[:, 2] *= 2.0  # translation doubles at the next finer level
 
     return warp_matrix, float(rho)
 
@@ -103,8 +101,9 @@ def _process_one_frame(
     ecc_iterations: int,
     pyramid_levels: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """One frame's full patch grid: returns (warped_frame, affine_matrices)
-    where affine_matrices is (ny, nx, 2, 3)."""
+    """Fits and applies every patch's affine warp for one frame. Returns
+    (warped_frame, affine_matrices), where affine_matrices is
+    (ny, nx, 2, 3)."""
     ny, nx = len(y_ranges), len(x_ranges)
     out_frame = frame.copy()
     matrices = np.zeros((ny, nx, 2, 3), dtype=np.float32)
@@ -144,20 +143,21 @@ def patchwarp_motion_correct(
     max_workers: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """PatchWarp-style two-stage correction: whole-frame rigid
-    registration (rigid_motion_correct), then an independent per-patch
-    affine fit (ECC) on a ``grid_size`` x ``grid_size`` grid of
-    overlapping patches, correcting local distortion the rigid stage
-    can't.
+    registration (rigid_motion_correct, with its starting template taken
+    from all frames), then a separate affine fit (ECC) for each patch of a
+    ``grid_size`` x ``grid_size`` grid of overlapping patches. The second
+    stage corrects local distortion that the rigid stage cannot.
 
     ``movie`` is (H, W, T). Returns ``(registered_movie, affine_matrices,
-    template, initial_template)`` -- ``affine_matrices`` is (T,
-    n_patches_y, n_patches_x, 2, 3), the per-patch-per-frame ECC warp
-    (identity where a patch's fit didn't converge).
+    template, initial_template)``. ``affine_matrices`` is (T, n_patches_y,
+    n_patches_x, 2, 3), the ECC warp for each patch and frame (identity
+    where a patch's fit failed).
 
-    Frames are registered against the same (rigid-corrected) template
-    independently, so they run concurrently in a thread pool (OpenCV's
-    C++ routines release the GIL); ``max_workers`` defaults to
-    ``min(32, available_cpu_count())`` -- see _DEFAULT_MAX_WORKERS' own comment.
+    Every frame is registered independently against the same
+    rigid-corrected template, so frames run in parallel in a thread pool
+    (OpenCV's C++ routines release the GIL). ``max_workers`` defaults to
+    ``min(32, available_cpu_count())`` (see the _DEFAULT_MAX_WORKERS
+    comment).
     """
     rigid_registered, _shifts, rigid_template, initial_template = rigid_motion_correct(
         movie, template=template, max_shift=rigid_max_shift, n_iter=rigid_n_iter, init_batch=movie.shape[-1]
@@ -168,11 +168,10 @@ def patchwarp_motion_correct(
     x_ranges = _patch_ranges(W, grid_size, overlap_frac)
     ny, nx = len(y_ranges), len(x_ranges)
 
-    # cv2 needs float32 (findTransformECC/warpAffine don't take float64),
-    # but converting the WHOLE movie up front -- rather than one frame at
-    # a time, below -- would keep a second full-movie-sized array alive
-    # for the entire thread-pool stage on top of rigid_registered itself.
-    # Each worker converts only its own frame instead.
+    # cv2 needs float32 (findTransformECC and warpAffine do not take
+    # float64). Each worker copies only its own frame to float32, instead
+    # of keeping a second full-movie array alive for the whole thread-pool
+    # stage.
     template_f32 = rigid_template.astype(np.float32)
     workers = max_workers if max_workers is not None else min(_DEFAULT_MAX_WORKERS, available_cpu_count())
 
@@ -185,18 +184,13 @@ def patchwarp_motion_correct(
         )
         return t, out_frame, matrices
 
-    # Written back into rigid_registered itself (implicitly upcast float32
-    # -> its own dtype on assignment, same as the old separate `registered`
-    # buffer's assignment did) rather than a second np.empty_like-sized
-    # array -- safe since each frame is independent (no cross-frame
-    # dependency) and every t's own read (above) completes, fully copied
-    # into frame_f32, before that same t's write below ever happens, so
-    # there's no read-after-write hazard even with workers processing
-    # different frames concurrently. Together with the per-frame
-    # conversion above, this drops patchwarp's own extra (beyond
-    # rigid_registered itself) full-movie-sized buffers from two down to
-    # zero -- confirmed via a real memory measurement, and confirmed
-    # bit-identical to the old two-buffer version on real data.
+    # Results are written back into rigid_registered instead of a second
+    # full-movie array. This is safe because frames are independent, and
+    # each frame t is fully copied into frame_f32 before frame t is written
+    # back, even with workers handling different frames at the same time.
+    # Together with the per-frame conversion above, this means patchwarp
+    # allocates no full-movie buffers beyond rigid_registered (measured),
+    # with bit-identical output on real data.
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for t, out_frame, matrices in pool.map(_worker, range(T)):
             rigid_registered[:, :, t] = out_frame

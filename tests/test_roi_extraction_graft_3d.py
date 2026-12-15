@@ -12,10 +12,9 @@ from orbit.roi_extraction_graft_3d import (  # noqa: E402
 
 
 def _synthetic_cell_volume(length=20, width=20, depth=10, n_frames=200, seed=0):
-    """A volumetric movie with two well-separated "cell" blobs against
-    noisy background, each with its own independent activity trace --
-    same synthetic-movie idea tests_roi_extraction_graft.py already uses,
-    generalized to (T, L, W, D)."""
+    """A volumetric movie with two well-separated "cell" blobs on a noisy
+    background, each with its own independent activity trace. The (T, L, W, D)
+    version of the synthetic movie in test_roi_extraction_graft.py."""
     rng = np.random.default_rng(seed)
     movie = rng.standard_normal((n_frames, length, width, depth)).astype(np.float64) * 0.1 + 1.0
 
@@ -78,9 +77,9 @@ def test_graft_source_extraction_3d_raises_for_an_all_false_mask():
 
 
 def test_graft_source_extraction_3d_raises_for_an_all_true_mask():
-    # An explicit Clear Mask (or an auto-threshold that happened to keep
-    # everything) doesn't reduce the voxel count -- the whole reason a
-    # mask is required here -- so it's rejected too, not just an empty one.
+    # A mask is required here to reduce the voxel count. An explicit Clear
+    # Mask (or an auto-threshold that kept everything) does not, so an
+    # all-True mask is rejected just like an empty one.
     movie, mask, _act1, _act2 = _synthetic_cell_volume(n_frames=20)
     with pytest.raises(ValueError, match="requires a real"):
         graft_source_extraction_3d(movie, np.ones_like(mask))
@@ -116,8 +115,8 @@ def test_patch_graft_source_extraction_3d_raises_without_a_mask():
 
 
 def test_patch_graft_source_extraction_3d_skips_empty_regions_without_calling_graft(monkeypatch):
-    # A mask confined to one small corner -- every other patch has no
-    # masked voxels and should never even reach graft.graft.
+    # A mask confined to one small corner. Every other patch has no masked
+    # voxels and should never reach graft.graft.
     length, width, depth, n_frames = 20, 20, 10, 30
     rng = np.random.default_rng(3)
     movie = rng.standard_normal((n_frames, length, width, depth)).astype(np.float64)

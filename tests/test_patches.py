@@ -4,10 +4,10 @@ from orbit._patches import make_blocks_3d, make_patches_2d, make_patches_3d, pat
 
 
 def test_patch_bounds_1d_covers_frame_without_a_near_duplicate_final_patch():
-    # 256 % 75 == 31, so the naive stride sequence [0, 75, 150] lands only
-    # 6px short of the true edge (156) -- appending a *new* patch there
-    # (rather than shifting the last one) would nearly double coverage for
-    # 6 extra pixels of frame.
+    # With stride 75, the starts [0, 75, 150] leave the last patch ending at
+    # 250, 6px short of the edge. Adding a *new* patch at 156 (instead of
+    # moving the last one there) would add nearly a whole patch to cover 6
+    # extra pixels.
     starts = patch_bounds_1d(size=256, patch_extent=100, overlap=25)
     assert starts == [0, 75, 156]
     assert starts[-1] + 100 == 256  # last patch flush with the far edge

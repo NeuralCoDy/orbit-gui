@@ -1,31 +1,22 @@
-"""Disk-backed (H, W, T) arrays via FITS, for a stage's chunked Commit
-output when the input movie is memory-mapped and too large to hold a
-full in-RAM result.
+"""Disk-backed (H, W, T) arrays stored as FITS files, for a stage's chunked
+Commit output when the input movie is memory-mapped and too large for an
+in-RAM result.
 
-astropy's own ``HDUList[0].data`` (even with ``memmap=True``) does NOT
-return a real ``numpy.memmap`` -- it's a view backed by a raw
-``mmap.mmap`` a couple of ``.base`` hops down, which fails
-``isinstance(array, np.memmap)`` (confirmed empirically: `arr.base.base`
-is a plain ``mmap.mmap``, not a ``numpy.memmap``). Since
-``orbitapp.io.is_memmap`` is the single check the rest of the app uses
-to decide whether to take the bounded-memory chunked path, that
-mismatch would silently break memmap detection for every committed
-FITS output. Both functions below therefore use astropy only to manage
-the FITS header (so files stay standard, tool-interoperable FITS), and
-construct the actual data array as a genuine ``numpy.memmap`` directly
-against the file, at the byte offset astropy's own header reports.
+astropy's ``HDUList[0].data``, even with ``memmap=True``, is not a
+``numpy.memmap``: it is a view onto a plain ``mmap.mmap`` (``arr.base.base``)
+and fails ``isinstance(array, np.memmap)``. ``orbitapp.io.is_memmap`` is the
+check the app uses to choose the bounded-memory chunked path, so that would
+break for every committed FITS output. The functions below therefore use
+astropy only for the header (so the files are standard FITS) and open the
+data as a ``numpy.memmap`` at the byte offset astropy reports.
 
-Only signed-integer and floating-point dtypes are supported (float32,
-float64, int16, int32, int64, uint8 -- FITS's BITPIX values). Unsigned
-16/32/64-bit dtypes aren't: FITS has no native representation for them,
-so astropy's writer always adds a BZERO/BSCALE header offset for those
--- which then makes astropy itself refuse a plain memmap read back
+Supported dtypes are those FITS stores natively (its BITPIX values): float32,
+float64, int16, int32, int64 and uint8. For uint16/32/64, astropy's writer
+adds a BZERO/BSCALE offset, and astropy then refuses to memory-map the file
 ("Cannot load a memory-mapped image: BZERO/BSCALE/BLANK header keywords
-present"). Every stage's committed output through this module is
-floating-point anyway (subpixel shifts, filtering, normalization all
-produce continuous values), so this isn't a real limitation in
-practice; callers should convert to float32 before writing rather than
-trying to preserve e.g. a raw uint16 movie's dtype exactly.
+present"). Stage outputs are floating point (subpixel shifts, filtering and
+normalization give continuous values), so callers should convert to float32
+before writing.
 """
 
 from __future__ import annotations
@@ -44,31 +35,27 @@ def _round_up_to_block(n_bytes: int) -> int:
 
 
 def create_fits_memmap(path: str | Path, shape: tuple[int, ...], dtype: np.dtype | type) -> np.memmap:
-    """Pre-allocates a new FITS file of the given ``shape``/``dtype`` on
-    disk (without ever materializing the full array in RAM -- writes a
-    zero-length stub HDU, then extends the file to its true size with a
-    single seek + 1-byte write) and returns a writable ``numpy.memmap``
-    onto its data block. Caller writes into slices of the returned array
-    (e.g. one time-chunk at a time) and should call ``.flush()`` when
-    done to guarantee everything reaches disk.
+    """Create a FITS file of the given ``shape`` and ``dtype`` on disk and
+    return a writable ``numpy.memmap`` onto its data block. The full array
+    is never held in RAM: a header with a zero-length data block is
+    written, then the file is extended to full size with one seek and a
+    1-byte write. The caller writes into slices of the returned array (e.g.
+    one time chunk at a time) and should call ``.flush()`` when done.
 
-    FITS stores data big-endian by convention -- the returned memmap's
-    dtype reflects that (e.g. ``>f4`` for float32), which numpy handles
-    transparently (native-endian values written into it are byte-swapped
-    on the way in); nothing downstream needs to special-case this.
+    FITS data is big-endian, so the memmap's dtype is too (e.g. ``>f4`` for
+    float32). numpy byte-swaps values written into it, so callers need no
+    special handling.
     """
     path = str(path)
     dtype = np.dtype(dtype).newbyteorder(">")
 
-    # A stub with 0 rows along the first axis keeps this from ever
-    # materializing `shape`-sized data in RAM -- only the header (a few
-    # KB) is written by tofile(); NAXIS1..NAXISn are then corrected to
-    # the true final shape (FITS axis order is numpy's shape reversed)
-    # before the file is extended to match on disk.
+    # A stub with 0 rows along the first axis, so tofile() writes only the
+    # header (a few KB). NAXIS1..NAXISn are then set to the final shape (FITS
+    # axis order is numpy's shape reversed) before the file is extended.
     stub_shape = (0,) + tuple(shape[1:])
     hdu = fits.PrimaryHDU(data=np.zeros(stub_shape, dtype=dtype))
     header = hdu.header
-    while len(header) < (36 * 4 - 1):  # reserve header room so later edits don't need a rewrite
+    while len(header) < (36 * 4 - 1):  # reserve header room so later edits do not need a rewrite
         header.append()
     for i, dim in enumerate(reversed(shape), start=1):
         header[f"NAXIS{i}"] = dim
@@ -84,10 +71,9 @@ def create_fits_memmap(path: str | Path, shape: tuple[int, ...], dtype: np.dtype
 
 
 def open_fits_memmap(path: str | Path, mode: str = "r") -> np.memmap:
-    """Reopens a FITS file written by ``create_fits_memmap`` (or any
-    standard single-HDU FITS file) as a ``numpy.memmap`` -- ``mode`` is
-    forwarded to ``numpy.memmap`` (``"r"`` read-only, ``"r+"`` to keep
-    writing into it)."""
+    """Open the primary data block of a FITS file (e.g. one written by
+    ``create_fits_memmap``) as a ``numpy.memmap``. ``mode`` is passed to
+    ``numpy.memmap`` (``"r"`` read-only, ``"r+"`` to keep writing)."""
     path = str(path)
     with fits.open(path, memmap=True) as hdul:
         data = hdul[0].data

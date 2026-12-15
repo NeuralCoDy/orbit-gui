@@ -1,5 +1,6 @@
-"""Per-pixel summary projections of a (H, W, T) movie -- the first visual
-diagnostic shown for any loaded movie, before any processing is applied.
+"""Per-pixel summary projections of a (H, W, T) movie, plus (T, L, W, D)
+volumetric versions. These are the first images shown for a loaded movie,
+before any processing.
 """
 
 from __future__ import annotations
@@ -11,11 +12,11 @@ from ._blocks import chunked_median, chunked_variance
 
 
 def _fano_ratio(mean: np.ndarray, var: np.ndarray) -> np.ndarray:
-    """``var / mean`` per pixel, 0 where mean <= 0 -- divides into
-    ``var`` in place (mutating it), since ``var / mean`` + ``np.where``
-    would each allocate another array the size of the output, a real
-    cost once that output is large (a volumetric projection's (L, W, D)
-    can be hundreds of millions of voxels)."""
+    """``var / mean`` per pixel, and 0 where mean <= 0. Divides ``var`` in
+    place (overwriting it), because ``var / mean`` and ``np.where`` would
+    each allocate another output-sized array. That matters for a
+    volumetric (L, W, D) projection, which can have hundreds of millions of
+    voxels."""
     with np.errstate(invalid="ignore", divide="ignore"):
         np.divide(var, mean, out=var, where=mean > 0)
     var[mean <= 0] = 0.0
@@ -28,28 +29,28 @@ def mean_projection(movie: np.ndarray) -> np.ndarray:
 
 
 def median_projection(movie: np.ndarray) -> np.ndarray:
-    """Per-pixel median across time -- robust to bright transients."""
+    """Per-pixel median across time. Robust to bright transients."""
     return chunked_median(movie, axis=2)
 
 
 def variance_projection(movie: np.ndarray) -> np.ndarray:
-    """Per-pixel variance across time -- highlights active pixels."""
+    """Per-pixel variance across time. Highlights active pixels."""
     return chunked_variance(movie, axis=2)
 
 
 def fano_factor_projection(movie: np.ndarray) -> np.ndarray:
-    """Per-pixel Fano factor (variance / mean); zero-mean pixels -> 0."""
+    """Per-pixel Fano factor (variance / mean). Pixels with mean <= 0 get 0."""
     return _fano_ratio(movie.mean(axis=2), variance_projection(movie))
 
 
 def _half_sample_mode_1d(x: np.ndarray) -> float:
-    """Half-sample mode (Bickel & Fruehwirth 2006): repeatedly shrink to
-    the densest half of the sorted sample until <=3 points remain. Ported
-    from pyGraFT's _half_sample_mode_1d (itself a port of
-    CoDybase-MATLAB's halfSampleMode.cpp), the same algorithm SEUDO's
-    upstream toolchain compiles to C++ -- a genuinely serial, recursive
-    per-trace algorithm that can't be vectorized across pixels the way
-    mean/median/variance can.
+    """Half-sample mode (Bickel & Fruehwirth 2006): repeatedly shrinks the
+    sorted sample to its densest half until at most 3 points remain.
+    Non-finite values are dropped first. Ported from pyGraFT's
+    _half_sample_mode_1d, itself a port of CoDybase-MATLAB's
+    halfSampleMode.cpp (the same algorithm SEUDO's upstream code compiles
+    to C++). Each step depends on the previous one, so it cannot be
+    vectorized across pixels the way mean, median and variance can.
     """
     x = np.sort(np.asarray(x, dtype=float))
     x = x[np.isfinite(x)]
@@ -80,17 +81,15 @@ def _half_sample_mode_1d(x: np.ndarray) -> float:
 
 
 def mode_projection(movie: np.ndarray) -> np.ndarray:
-    """Per-pixel half-sample mode across time -- a robust "typical
-    baseline value" estimate, less pulled toward bright transients than
-    the mean and, unlike the median, not fixed to an actual observed
-    sample.
+    """Per-pixel half-sample mode across time. A robust estimate of the
+    typical baseline value that is pulled toward bright transients less
+    than the mean is.
 
-    Recursive/sequential per pixel -- can't be vectorized across pixels
-    the way mean/median/variance can -- so this is the case where the
-    multi-threaded C++ kernel in _native/ (falls back to the pure-numpy
-    ``np.apply_along_axis`` path below if not built -- see
-    _native/build_native.sh) matters most. Both paths take a real
-    contiguous copy first for the same reason as local_correlation_projection.
+    The algorithm runs sequentially per pixel and cannot be vectorized
+    across pixels, so the multi-threaded C++ kernel in _native/ helps most
+    here. Without it, the slower ``np.apply_along_axis`` path below runs
+    (see _native/build_native.sh). Both paths first make a contiguous
+    float32 copy, for the same reason as local_correlation_projection.
     """
     movie = np.ascontiguousarray(movie, dtype=np.float32)
 
@@ -101,60 +100,58 @@ def mode_projection(movie: np.ndarray) -> np.ndarray:
 
 
 def mean_projection_volumetric(movie: np.ndarray) -> np.ndarray:
-    """Per-voxel mean across time -- (T, L, W, D) -> (L, W, D). The
-    volumetric analog of mean_projection: the reduction is over the time
-    axis (axis 0), not a spatial one. Every 2D projection here has
-    ``axis=2`` baked in for the (H, W, T) convention, which on a
-    (T, L, W, D) volume would silently average over width instead."""
+    """Per-voxel mean across time, (T, L, W, D) -> (L, W, D). The
+    volumetric version of mean_projection, reducing over axis 0 (time).
+    The 2D projections reduce over ``axis=2`` for the (H, W, T) layout,
+    which on a (T, L, W, D) volume would average over width instead."""
     return movie.mean(axis=0)
 
 
 def median_projection_volumetric(movie: np.ndarray) -> np.ndarray:
-    """Per-voxel median across time -- (T, L, W, D) -> (L, W, D). See
+    """Per-voxel median across time, (T, L, W, D) -> (L, W, D). See
     mean_projection_volumetric."""
     return chunked_median(movie, axis=0)
 
 
 def variance_projection_volumetric(movie: np.ndarray) -> np.ndarray:
-    """Per-voxel variance across time -- (T, L, W, D) -> (L, W, D). See
+    """Per-voxel variance across time, (T, L, W, D) -> (L, W, D). See
     mean_projection_volumetric."""
     return chunked_variance(movie, axis=0)
 
 
 def fano_factor_projection_volumetric(movie: np.ndarray) -> np.ndarray:
-    """Per-voxel Fano factor across time -- (T, L, W, D) -> (L, W, D).
+    """Per-voxel Fano factor across time, (T, L, W, D) -> (L, W, D).
     See mean_projection_volumetric."""
     return _fano_ratio(movie.mean(axis=0), variance_projection_volumetric(movie))
 
 
 def mode_projection_volumetric(movie: np.ndarray) -> np.ndarray:
-    """Per-voxel half-sample mode across time -- (T, L, W, D) -> (L, W, D).
+    """Per-voxel half-sample mode across time, (T, L, W, D) -> (L, W, D).
 
-    mode_projection reduces its array's last axis, so the volume is laid
-    out as (L, W*D, T) for the call (time last, the two remaining
-    spatial axes merged -- the per-trace mode is independent per voxel,
-    so merging W and D is harmless) and the result reshaped back."""
+    mode_projection reduces over the last axis of a 3D array, so the
+    volume is rearranged to (L, W*D, T) for the call and the result is
+    reshaped back. Merging W and D does not change the result because each
+    voxel's mode is computed independently."""
     T, L, W, D = movie.shape
     as_traces = np.moveaxis(movie, 0, -1).reshape(L, W * D, T)
     return mode_projection(as_traces).reshape(L, W, D)
 
 
 def local_correlation_projection(movie: np.ndarray) -> np.ndarray:
-    """Correlation of each pixel's trace with the mean trace of its up to
-    8 neighbors -- surfaces cell footprints (co-varying pixels) against
-    independent per-pixel noise, as in Suite2p/CaImAn. Ported from
+    """Correlation of each pixel's trace with the mean trace of its (up
+    to 8) neighbors. Cell footprints (pixels that vary together) stand out
+    against independent per-pixel noise, as in Suite2p/CaImAn. Ported from
     roiapp's compute_image_local_corr.
 
-    ``np.ascontiguousarray`` (rather than a plain dtype cast) matters a
-    lot here: a movie loaded via ``np.moveaxis`` (as orbitapp's loader
-    does, to go from a file's native (T, H, W) to (H, W, T)) is a *view*
-    with the time axis at the largest stride, so every per-pixel
-    time-reduction reads memory in the worst possible order. Forcing a
-    real contiguous copy plus float32 (visualization-grade precision is
-    enough) alone measured a 16x speedup (54s -> 3.4s on a real
-    256x256x2000 two-photon recording); the multi-threaded C++ kernel in
-    _native/ (falls back to the pure-numpy path below if not built --
-    see _native/build_native.sh) goes further still.
+    ``np.ascontiguousarray`` (instead of a plain dtype cast) matters here.
+    A movie loaded with ``np.moveaxis`` (as orbitapp's loader does to turn
+    a file's (T, H, W) into (H, W, T)) is a view whose time axis has the
+    largest stride, so every per-pixel reduction over time reads memory in
+    the worst order. A contiguous float32 copy (enough precision for
+    display) alone made this 16x faster (54 s -> 3.4 s on a real
+    256x256x2000 two-photon recording). The multi-threaded C++ kernel in
+    _native/ is faster still. Without it, the numpy path below runs (see
+    _native/build_native.sh).
     """
     movie = np.ascontiguousarray(movie, dtype=np.float32)
 

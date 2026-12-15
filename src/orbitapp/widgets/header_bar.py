@@ -1,21 +1,15 @@
-"""Persistent header strip shown above the tabs on every stage: what's
-loaded and the committed processing pipeline so far -- labeled "Current
-pipeline:" (or "Current pipeline (widefield):" etc. if any of the Load
-tab's data-modality toggles are on -- see set_pipeline's modifiers) --
-as a block diagram (one box per step, connected by arrows, e.g.
-"[Load] -> [Patch Warp] -> [Normalize]") -- all stay visible no matter
-which tab is open (unlike pyGraFT's per-tab-only status labels).
+"""Header strip shown above the tabs, visible whichever tab is open (unlike pyGraFT's
+per-tab status labels). It shows what is loaded and the committed processing pipeline as
+a block diagram with one box per step joined by arrows, e.g.
+"[Load] -> [Patch Warp] -> [Normalize]". The diagram's caption is "Current pipeline:", or
+e.g. "Current pipeline (widefield):" when any of the Load tab's data-modality toggles are
+on (see set_pipeline's ``modifiers``).
 
-Two columns: everything text-based (Generate Report button, data-loaded
-status, title, pipeline caption+diagram) stacks in its own two-row
-column on the left, same relative positions as before; the options
-(gear) button and the orbit logo share a row of their own on the
-right, both vertically centered (gear first, roughly half the logo's
-height; the logo itself sized to the header's own height -- ~60px by
-default). Both are rescaled on every resize (see
-resizeEvent/_refresh_logo_pixmap) so they track the header's actual
-height -- driven by the text column -- rather than a fixed pixel size
-baked in up front.
+Layout has two columns. The left column holds all text (Generate Report button,
+data-loaded status, title, pipeline caption and diagram) in two rows. The right column
+holds the options (gear) button and the orbit logo side by side, both vertically centered.
+The logo is as tall as the text column and the gear is half that. Both are resized on
+every resize event (see _refresh_logo_pixmap) so they follow the text column's height.
 """
 
 from __future__ import annotations
@@ -32,16 +26,12 @@ from .step_params_dialog import StepParamsDialog
 
 
 def _box_style() -> str:
-    """Rebuilt (rather than a module-level constant) so it always
-    reflects the CURRENT theme.ACCENT -- a plain ``from ..theme import
-    ACCENT`` would instead bind the value once at import time, so a
-    later theme.set_accent_color() call wouldn't reach it. Same colors
-    as every other bordered widget in the app's dark theme (theme.py's
-    own QPushButton/QTabBar/QMainWindow rules all use "border: 1px
-    solid {ACCENT}" against a black background) -- not palette(...)
-    roles, since this app's dark theme is a QSS stylesheet override
-    rather than an actual QPalette change, so palette(...) would
-    resolve to the default (unthemed) system colors instead."""
+    """Stylesheet for a pipeline box. A function rather than a module-level constant so it
+    reads the current theme.ACCENT. ``from ..theme import ACCENT`` would bind the value at
+    import time and miss later theme.set_accent_color() calls. Uses the same accent border
+    and background as theme.py's other bordered widgets. It names the colors directly
+    instead of using palette(...) roles, because the dark theme is a Qt stylesheet (QSS)
+    and not a QPalette change, so palette(...) would give the unthemed system colors."""
     return (
         f"QLabel {{ border: 1px solid {theme.ACCENT}; border-radius: 4px; "
         f"padding: 2px 10px; background-color: {theme.BACKGROUND}; }}"
@@ -49,10 +39,8 @@ def _box_style() -> str:
 
 
 class _StepBox(QLabel):
-    """One pipeline-diagram box -- a plain QLabel except clickable, so
-    a user can pull up that step's recorded parameters (see
-    _PipelineDiagram._show_params) without leaving whatever tab they're
-    on."""
+    """One pipeline-diagram box: a QLabel that can be clicked to show that step's recorded
+    parameters (see _PipelineDiagram._show_params) from any tab."""
 
     clicked = Signal()
 
@@ -67,10 +55,8 @@ class _StepBox(QLabel):
 
 
 class _PipelineDiagram(QWidget):
-    """A horizontal row of boxes, one per committed pipeline step, each
-    connected to the next by an arrow. Rebuilt from scratch on every
-    set_steps() call (matching how the plain-text breadcrumb this
-    replaces was always given the FULL step list, never appended to)."""
+    """A horizontal row of boxes, one per committed pipeline step, joined by arrows. Every
+    set_steps() call rebuilds the row from the full step list."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -80,14 +66,11 @@ class _PipelineDiagram(QWidget):
         self._params_list: list[dict] = []
 
     def set_steps(self, steps: list[str], params_list: list[dict] | None = None) -> None:
-        """``params_list``, if given, is one params dict per entry of
-        ``steps`` (same order) -- clicking a box shows its own dict via
-        StepParamsDialog. Missing/short lists just leave the extra
-        boxes with an empty dict, rather than erroring, since a caller
-        refreshing only the font/color (not the pipeline itself) may
-        not have new params to give -- see step_labels()/HeaderBar's
-        own _pipeline_params, which re-supply the last-known list on
-        that kind of refresh."""
+        """``params_list``, if given, holds one params dict per entry of ``steps`` (same
+        order). Clicking a box shows its dict in a StepParamsDialog. A missing or short list
+        gives the remaining boxes an empty dict instead of raising an error. HeaderBar
+        refreshes the diagram after a font or color change by passing back step_labels() and
+        its saved _pipeline_params."""
         while self._row.count():
             item = self._row.takeAt(0)
             if item.widget():
@@ -111,9 +94,7 @@ class _PipelineDiagram(QWidget):
 
     @staticmethod
     def _make_arrow() -> QLabel:
-        """Bigger and bolder than plain body text -- a step transition
-        should read clearly at a glance, not blend into the boxes on
-        either side of it."""
+        """Arrow in a larger, bold font so it stands out from the boxes on either side."""
         arrow = QLabel("→")
         font = arrow.font()
         font.setPointSize(font.pointSize() + 6)
@@ -122,9 +103,7 @@ class _PipelineDiagram(QWidget):
         return arrow
 
     def step_labels(self) -> list[str]:
-        """Ordered step text, one per box -- for tests and anything
-        else that wants the steps back out without reaching into layout
-        internals."""
+        """Text of each box, in order, so callers and tests need not inspect the layout."""
         return [box.text() for box in self._boxes]
 
 
@@ -133,15 +112,13 @@ class HeaderBar(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self._font_scale = 1.0  # 1.0 == the app's base text size -- see _on_font_scale_changed
+        self._font_scale = 1.0  # 1.0 is the app's base text size (see _on_font_scale_changed)
         self._accent_color = theme.ACCENT  # see _on_accent_color_changed
-        self._pipeline_params: list[dict] = []  # last-given set_pipeline() params_list -- see the refresh calls below
+        self._pipeline_params: list[dict] = []  # last params_list given to set_pipeline(), reused on font/color refreshes
 
-        # Two columns: all text on the left (same two-row arrangement as
-        # before, with its own vertical padding), gear+logo in a row of
-        # their own on the right. Zero vertical margin here (the text
-        # column supplies its own instead) so the logo can be stretched
-        # to exactly fill the header's height -- see resizeEvent.
+        # Two columns: all text on the left, gear and logo on the right. The outer layout
+        # has no vertical margin (the text column has its own) so the logo can fill the
+        # header's full height (see _refresh_logo_pixmap).
         outer = QHBoxLayout(self)
         outer.setContentsMargins(8, 0, 8, 0)
         outer.setSpacing(8)
@@ -154,9 +131,8 @@ class HeaderBar(QWidget):
 
         top_row = QHBoxLayout()
 
-        # Report button + data-loaded status share the far-left column,
-        # button above status, so "Generate Report..." sits at the very
-        # top-left corner of the whole header.
+        # Report button above the data-loaded status, so "Generate Report..." sits in the
+        # header's top-left corner.
         left_col = QVBoxLayout()
         left_col.setContentsMargins(0, 0, 0, 0)
         left_col.setSpacing(0)
@@ -188,10 +164,8 @@ class HeaderBar(QWidget):
         pipeline_row.addStretch()
         text_col.addLayout(pipeline_row)
 
-        # Gear button + logo share a row of their own, to the right of
-        # all the text: gear first (roughly half the logo's height,
-        # vertically centered), then the logo (stretched to fill the
-        # row's full height -- see resizeEvent/_refresh_logo_pixmap).
+        # Gear button (half the logo's height), then the logo (the full row height). Both
+        # are vertically centered and sized in _refresh_logo_pixmap.
         side_row = QHBoxLayout()
         side_row.setContentsMargins(0, 0, 0, 0)
 
@@ -211,20 +185,15 @@ class HeaderBar(QWidget):
         self._refresh_logo_pixmap()
 
     def _refresh_logo_pixmap(self) -> None:
-        """Re-renders the logo at the text column's natural height
-        (preserving its aspect ratio -- see assets.load_logo), and the
-        gear button at half of that -- called on every resize so both
-        track the header's actual height as driven by the text content.
+        """Renders the logo at the text column's preferred height (keeping its aspect ratio,
+        see assets.load_logo) and sets the gear button to half that height. Called on every
+        resize.
 
-        Deliberately measures ``self._text_col.sizeHint()`` rather than
-        ``self.height()``: the header's own height is itself partly
-        determined by the logo's size (both share the same outer
-        row), so sizing the logo off ``self.height()`` closes a
-        feedback loop -- each resize pass re-requests a pixmap as big
-        as the *previous* pass's (now-larger) header, snowballing the
-        logo (and the whole header) far past the text column's actual
-        size. The text column's sizeHint has no such dependency on the
-        logo, so it's a stable target."""
+        Uses ``self._text_col.sizeHint()`` and not ``self.height()``. The header's height
+        depends partly on the logo, so sizing the logo from ``self.height()`` forms a
+        feedback loop: each resize asks for a logo as tall as the previous, larger header,
+        and the logo and header keep growing. The text column's sizeHint does not depend on
+        the logo, so it stays stable."""
         if not LOGO_PATH.exists():
             return
         logo_height = max(self._text_col.sizeHint().height(), 1)
@@ -233,11 +202,10 @@ class HeaderBar(QWidget):
         self.options_btn.setFixedSize(gear_size, gear_size)
 
     def _style_title_label(self) -> None:
-        """(Re-)derives the title's font from the app's current default
-        -- called both at construction and whenever the text-size slider
-        changes, since a widget's own explicit setFont() call (needed
-        here for the permanent bold/+2 bump) stops it from automatically
-        following later QApplication.setFont() changes."""
+        """Sets the title font to the app's current default font, bold and 2 points larger.
+        Called at construction and whenever the text-size slider changes. The explicit
+        setFont() call stops the label from following later QApplication.setFont() changes,
+        so it has to be redone by hand."""
         app = QApplication.instance()
         base_font = app.font() if app is not None else self.title_label.font()
         title_font = QFont(base_font)
@@ -257,14 +225,12 @@ class HeaderBar(QWidget):
         if app is None:
             return
         set_font_size_scale(app, scale)
-        # The app-wide font change above doesn't reach widgets with their
-        # own explicit font (title, pipeline-diagram arrows) -- refresh
-        # those specifically so ALL text scales, not just the majority
-        # that inherits the app default automatically.
+        # The app-wide font change does not reach widgets with their own explicit font
+        # (the title and the pipeline-diagram arrows), so refresh those by hand.
         self._style_title_label()
         self.pipeline_diagram.set_steps(self.pipeline_diagram.step_labels(), self._pipeline_params)
-        # The text column just grew/shrank -- resize the logo/gear to match
-        # right away rather than waiting for the next resizeEvent.
+        # The text column changed height. Resize the logo and gear now instead of waiting for
+        # the next resizeEvent.
         self._refresh_logo_pixmap()
 
     def _on_accent_color_changed(self, color: str) -> None:
@@ -273,32 +239,28 @@ class HeaderBar(QWidget):
         if app is None:
             return
         set_accent_color(app, color)
-        # The pipeline-diagram boxes bake _box_style() into each QLabel's
-        # own stylesheet at construction time -- refresh them explicitly,
-        # same reasoning as _on_font_scale_changed's title/arrow refresh.
+        # Each pipeline box copies _box_style() into its own stylesheet when built, so
+        # rebuild the boxes to pick up the new color.
         self.pipeline_diagram.set_steps(self.pipeline_diagram.step_labels(), self._pipeline_params)
 
     def set_data_info(self, summary: str | None) -> None:
         self.data_label.setText(summary or "No data loaded.")
 
     def set_report_busy(self, busy: bool) -> None:
-        """Disables and relabels the button while a report is being
-        generated -- the button's own state doubles as the busy
-        indicator, since this compact header has no BusyBar of its own."""
+        """Disables and relabels the report button while a report is being generated. The
+        header has no BusyBar, so the button serves as the busy indicator."""
         self.report_btn.setEnabled(not busy)
         self.report_btn.setText("Generating..." if busy else "Generate Report...")
 
     def set_pipeline(
         self, steps: list[str], modifiers: list[str] | None = None, params_list: list[dict] | None = None
     ) -> None:
-        """``modifiers`` are the Load tab's active data-modality toggles
-        (see AppState.modality_modifiers), shown parenthetically in the
-        caption, e.g. "Current pipeline (widefield):" -- purely a label
-        for now. ``params_list``, if given, is one params dict per entry
-        of ``steps`` (same order, e.g. ``[step.params for step in
-        state.steps]``) -- clicking a step's box shows its own dict;
-        remembered (see _pipeline_params) so a later font/color-only
-        refresh can re-supply it without the caller having to."""
+        """``modifiers`` are the Load tab's active data-modality toggles (see
+        AppState.modality_modifiers), shown in parentheses in the caption, e.g.
+        "Current pipeline (widefield):". They only change the label. ``params_list``, if
+        given, holds one params dict per entry of ``steps`` (same order, e.g.
+        ``[step.params for step in state.steps]``). Clicking a step's box shows its dict.
+        The list is saved in _pipeline_params so later font or color refreshes can reuse it."""
         suffix = f" ({', '.join(modifiers)})" if modifiers else ""
         self.pipeline_caption_label.setText(f"Current pipeline{suffix}:")
         self._pipeline_params = list(params_list) if params_list is not None else []
