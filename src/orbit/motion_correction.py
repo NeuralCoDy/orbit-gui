@@ -23,12 +23,13 @@ _SMOOTH_ENOUGH_PRIME = 53  # an axis whose length has no prime factor above this
 
 
 def _largest_prime_factor(n: int) -> int:
-    f = 2
+    largest, f = 1, 2
     while f * f <= n:
         while n % f == 0:
             n //= f
+            largest = f
         f += 1
-    return n
+    return max(largest, n)  # n is 1 here when the largest factor divided it more than once (e.g. 18, 59**2)
 
 
 def _pad_to_fast_len(image: np.ndarray, mode: str = "constant") -> np.ndarray:

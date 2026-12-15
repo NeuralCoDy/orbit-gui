@@ -80,6 +80,19 @@ class _AppUsageTracker:
                 continue  # exited after _sync_children ran. Harmless.
         return cpu, rss
 
+    def rss(self) -> int:
+        """RSS summed as in sample(), without calling cpu_percent(). Each cpu_percent() call
+        starts a new measurement interval, so the RAM label must not call it, or the CPU label
+        would measure only the short gap since the RAM label last refreshed."""
+        self._sync_children()
+        rss = self._main.memory_info().rss
+        for proc in list(self._children.values()):
+            try:
+                rss += proc.memory_info().rss
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        return rss
+
 
 class CPULabel(QLabel):
     """"CPU: <this app>% (<system total>% total)". The module docstring explains the two
@@ -114,7 +127,7 @@ class RAMLabel(QLabel):
         self._refresh()
 
     def _refresh(self) -> None:
-        _app_cpu, app_rss = self._tracker.sample()
+        app_rss = self._tracker.rss()
         vm = psutil.virtual_memory()
         self.setText(f"RAM: {_format_bytes(app_rss)} ({_format_bytes(vm.used)} total) / {_format_bytes(vm.total)}")
 

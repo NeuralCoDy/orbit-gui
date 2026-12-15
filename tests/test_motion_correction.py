@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from scipy.ndimage import fourier_shift, gaussian_filter, map_coordinates
 
-from orbit.motion_correction import _apply_shift, _pad_to_fast_len, motion_correct, patch_motion_correct, rigid_motion_correct
+from orbit.motion_correction import _apply_shift, _largest_prime_factor, _pad_to_fast_len, motion_correct, patch_motion_correct, rigid_motion_correct
 
 
 def _mean_corr(mov: np.ndarray, ref: np.ndarray) -> float:
@@ -248,6 +248,11 @@ def test_apply_shift_does_not_wrap_in_3d():
     shifted = _apply_shift(volume, np.array([2.0, 0.0, 0.0]))
     assert np.abs(shifted[:10]).max() < 1e-4
     np.testing.assert_allclose(shifted[-1], 1.0, atol=1e-4)
+
+
+def test_largest_prime_factor_handles_a_repeated_largest_factor():
+    assert [_largest_prime_factor(n) for n in (1, 2, 18, 59**2, 509, 2 * 509, 512)] == [1, 2, 3, 59, 509, 509, 2]
+    assert _pad_to_fast_len(np.zeros((59**2, 1))).shape[0] > 59**2  # 59 > _SMOOTH_ENOUGH_PRIME, so padded
 
 
 def test_pad_to_fast_len_is_a_true_noop_for_an_already_fast_size():

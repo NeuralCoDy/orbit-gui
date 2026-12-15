@@ -36,11 +36,13 @@ from dataclasses import dataclass
 import graft
 import numpy as np
 
-from ._concurrency import available_cpu_count
+from ._concurrency import available_cpu_count, limited_native_threads
 from ._masks import threshold_footprint
 from ._merge import find_merge_groups
 from ._patches import make_patches_3d
-from .roi_extraction_graft import _DEFAULT_CORR_KERN, _MAX_PATCH_WORKERS
+from .roi_extraction_graft import (
+    _DEFAULT_CORR_KERN, _MAX_PATCH_WORKERS, _PATCH_MAX_THREADS_PER_WORKER, _WHOLE_FOV_MAX_THREADS,
+)
 
 
 @dataclass
@@ -134,10 +136,12 @@ def graft_source_extraction_3d(
     ``mask`` is (L, W, D) and required (see _require_mask). Not suitable
     for memmap input, since it reads every masked voxel of the whole movie
     at once. Use patch_graft_source_extraction_3d for a memory-mapped
-    movie, as with the 2D CNMF and GraFT methods."""
+    movie, as with the 2D CNMF and GraFT methods. The native solver's
+    thread count is capped as in the 2D graft_source_extraction."""
     _require_mask(mask)
     L, W, D = movie.shape[1:]
-    masks, traces = _run_one_region(movie, mask, 0, L, 0, W, 0, D, n_dict, rng, **graft_params)
+    with limited_native_threads(_WHOLE_FOV_MAX_THREADS):
+        masks, traces = _run_one_region(movie, mask, 0, L, 0, W, 0, D, n_dict, rng, **graft_params)
     return GraFTResult3D(masks=masks, traces=traces)
 
 
@@ -163,7 +167,8 @@ def patch_graft_source_extraction_3d(
     _MAX_PATCH_WORKERS comment in roi_extraction_graft.py for why the
     default is a small constant (each graft.graft call can run an
     OpenMP-parallel native solve, so too many patches at once can
-    oversubscribe a many-core machine)."""
+    oversubscribe a many-core machine). The native solver's thread count
+    is also capped per worker, as in the 2D patch_graft_source_extraction."""
     _require_mask(mask)
     L, W, D = movie.shape[1:]
     regions = make_patches_3d(L, W, D, patch_size, overlap)
@@ -171,7 +176,7 @@ def patch_graft_source_extraction_3d(
 
     all_masks: list[np.ndarray] = []
     all_traces: list[np.ndarray] = []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with limited_native_threads(_PATCH_MAX_THREADS_PER_WORKER), ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [
             pool.submit(_run_one_region, movie, mask, l0, l1, w0, w1, d0, d1, n_dict_per_patch, rng, **graft_params)
             for l0, l1, w0, w1, d0, d1 in regions

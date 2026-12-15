@@ -90,6 +90,19 @@ def test_app_usage_tracker_picks_up_a_newly_spawned_child():
     assert rss == 1100
 
 
+def test_ram_refresh_does_not_reset_the_cpu_measurement():
+    # cpu_percent() measures since its previous call, so a RAM refresh that
+    # called it would leave the CPU label measuring only the gap between them.
+    calls = []
+    main = _FakeProcess(pid=1, cpu=5.0, rss=100)
+    main.cpu_percent = lambda interval=None: calls.append(1) or 5.0
+    tracker = resource_monitor._AppUsageTracker(main)
+    calls.clear()
+
+    assert tracker.rss() == 100
+    assert calls == []
+
+
 def test_cpu_label_shows_app_and_system_wide_percentages(monkeypatch):
     monkeypatch.setattr(resource_monitor.psutil, "cpu_percent", lambda interval=None: 42.0)
     tracker = resource_monitor._AppUsageTracker(_FakeProcess(pid=1, cpu=7.0, rss=0))
