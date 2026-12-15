@@ -52,19 +52,29 @@ def _half_sample_mode_1d(x: np.ndarray) -> float:
     mean/median/variance can.
     """
     x = np.sort(np.asarray(x, dtype=float))
-    x = x[np.isfinite(x)]
+    return _half_sample_mode_sorted(x[np.isfinite(x)])
+
+
+def _half_sample_mode_sorted(x: np.ndarray) -> float:
+    """_half_sample_mode_1d's search, on values already sorted ascending
+    and all finite. ``x`` may be narrower than float64 (e.g. float32):
+    widths and midpoints are computed in float64 either way, so the result
+    is the same as for ``x.astype(np.float64)``. That lets a whole-movie
+    mode sort the movie in its own dtype rather than a float64 copy of it
+    (orbit.normalization._global_mode)."""
     n = x.size
     if n == 0:
         return float("nan")
 
+    f64 = np.float64
     offset = 0
     while True:
         if n == 1:
             return float(x[offset])
         if n == 2:
-            return float((x[offset] + x[offset + 1]) / 2.0)
+            return float((f64(x[offset]) + f64(x[offset + 1])) / 2.0)
         if n == 3:
-            a, b, c = x[offset], x[offset + 1], x[offset + 2]
+            a, b, c = f64(x[offset]), f64(x[offset + 1]), f64(x[offset + 2])
             diff = (b - a) - (c - b)
             if diff < 0:
                 return float((a + b) / 2.0)
@@ -73,7 +83,7 @@ def _half_sample_mode_1d(x: np.ndarray) -> float:
             return float(b)
 
         N = int(np.ceil(0.5 * n))
-        widths = x[offset + N - 1 : offset + n - 1] - x[offset : offset + n - N]
+        widths = np.subtract(x[offset + N - 1 : offset + n - 1], x[offset : offset + n - N], dtype=np.float64)
         j = int(np.argmin(widths))  # first occurrence, matching the C++ strict "<" comparison
         offset += j
         n = N

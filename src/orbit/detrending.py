@@ -38,10 +38,27 @@ a 1D trace in, 1D trend out), so they're shared unmodified.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from scipy.optimize import minimize
 
+from ._blocks import _DEFAULT_TARGET_BYTES, iter_axis_slices
 from .cnmf_deconvolution import estimate_noise_std
+
+
+def _time_slabs(shape: tuple[int, ...], axis: int) -> list[slice]:
+    """iter_axis_slices along a movie's time ``axis`` (about 64 MiB of it
+    widened to float64 per slab), but with at least two frames (volumes)
+    in every slab unless the movie has only one: numpy adds up a lone
+    frame's pixels in a different order than those of several frames side
+    by side, so a lone frame's float64 mean could differ in its last bits
+    from what the same formula gives on the whole movie."""
+    frame_elems = math.prod(n for i, n in enumerate(shape) if i != axis)
+    slabs = list(iter_axis_slices(shape, axis, target_bytes=max(_DEFAULT_TARGET_BYTES, 2 * 8 * frame_elems)))
+    if len(slabs) > 1 and slabs[-1].stop - slabs[-1].start == 1:  # a trailing lone frame
+        slabs[-2:] = [slice(slabs[-2].start, slabs[-1].stop)]
+    return slabs
 
 
 def fov_average_trace(movie: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray:
@@ -60,9 +77,21 @@ def fov_average_trace(movie: np.ndarray, mask: np.ndarray | None = None) -> np.n
     ``mask`` (H, W) bool, e.g. from a committed Mask stage -- restricts
     the average to True pixels only, so blank background/empty FOV space
     doesn't dilute a real intensity change happening only in the imaged
-    tissue. None (the default) averages every pixel, unmasked."""
-    movie = np.asarray(movie, dtype=np.float64)
-    trace = movie.mean(axis=(0, 1)) if mask is None else movie[mask].mean(axis=0)
+    tissue. None (the default) averages every pixel, unmasked.
+
+    Each frame's mean is taken over all its (kept) pixels at once, in
+    float64, but only a slab of frames is widened at a time: a float64
+    copy of the whole movie (2x a float32 one), plus another of its kept
+    pixels with a mask, is what this used to cost, every time the
+    Detrending tab refreshed its preview. The values are the same."""
+    movie = np.asarray(movie)
+    trace = np.empty(movie.shape[2], dtype=np.float64)
+    for frames in _time_slabs(movie.shape, 2):
+        block = movie[:, :, frames]
+        if mask is None:
+            trace[frames] = np.asarray(block, dtype=np.float64).mean(axis=(0, 1))
+        else:
+            trace[frames] = np.asarray(block[mask], dtype=np.float64).mean(axis=0)
     baseline = trace[0]
     return trace / baseline if baseline != 0 else trace
 
@@ -71,9 +100,16 @@ def fov_average_trace_3d(movie: np.ndarray, mask: np.ndarray | None = None) -> n
     """(T,) mean voxel intensity per volume -- (T, L, W, D) counterpart of
     fov_average_trace; ``mask`` is (L, W, D). See that function's
     docstring for the first-volume normalization and mask semantics,
-    identical here."""
-    movie = np.asarray(movie, dtype=np.float64)
-    trace = movie.mean(axis=(1, 2, 3)) if mask is None else movie[:, mask].mean(axis=1)
+    identical here, and for why only a slab of volumes is widened to
+    float64 at a time."""
+    movie = np.asarray(movie)
+    trace = np.empty(movie.shape[0], dtype=np.float64)
+    for volumes in _time_slabs(movie.shape, 0):
+        block = movie[volumes]
+        if mask is None:
+            trace[volumes] = np.asarray(block, dtype=np.float64).mean(axis=(1, 2, 3))
+        else:
+            trace[volumes] = np.asarray(block[:, mask], dtype=np.float64).mean(axis=1)
     baseline = trace[0]
     return trace / baseline if baseline != 0 else trace
 

@@ -109,6 +109,26 @@ project memory for the full roadmap.
   The normalized values are unchanged. The tab's before/after mean and std are
   now summed in float64, so a float32 movie's "before" numbers can change in the
   8th significant digit.
+- Normalization: whole-movie baselines ("per-pixel" unchecked) no longer copy the
+  movie to float64 either. Apply with them used to peak at about 8.25 times the
+  size of a float32 movie (9 times with robuststd); it now peaks at about 3 times
+  (3.5 times with mode). The baselines are unchanged, except that a whole-movie
+  mean is now summed straight from the movie and can differ in its last bits.
+- Movie players: showing a movie no longer takes about 4.5 times its size in extra
+  memory. Every player (the Load tab's, which shows each movie as soon as it
+  loads, and every Play button) builds its contrast histogram from the means of
+  every 30 frames, and roiapp 0.1.0's movieslider computed those from float64
+  copies of the whole movie, two at a time plus NaN masks: about 27 GiB on top of
+  a 6 GiB movie. orbit now swaps in a version that works a few frames at a time
+  and returns the same values.
+- Detrending: the field-of-view average trace no longer copies the whole movie to
+  float64, nor, with a committed mask, its kept pixels a second time. The
+  Detrending tab draws that trace whenever a movie loads and whenever any stage
+  commits, so committing a mask on a 6 GiB movie could take the app past 35 GiB.
+  The trace, and so the detrending itself, is unchanged.
+- Mask: Apply fits the mask on the float64 mean image without a float64 copy of
+  the whole movie, so it peaks at about 2 times the size of a float32 movie
+  instead of 3. The masks are unchanged.
 
 ### 0.1.3
 

@@ -1,3 +1,4 @@
+from . import movie_contrast
 from .busy_bar import BusyBar
 from .commit_controls import CommitControls
 from .confirm import confirm_recompute
@@ -16,6 +17,11 @@ from .stage_panel import StagePanel
 from .step_params_dialog import StepParamsDialog
 from .volume_view import VolumeView
 from .volumetric_load_dialog import VolumetricLoadDialog
+
+# Every movie player (roiapp's MovieSliderWidget) builds its contrast
+# histogram through movieslider's rebin_frames; see movie_contrast for why
+# orbit replaces it.
+movie_contrast.install()
 
 __all__ = [
     "HeaderBar",
